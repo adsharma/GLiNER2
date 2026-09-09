@@ -727,12 +727,17 @@ class SpanExtractorModel(BaseExtractorModel):
         model.config._name_or_path = repo_or_dir
         model.name_or_path = repo_or_dir
 
-        return apply_post_load_options(
+        model = apply_post_load_options(
             model,
             map_location=map_location,
             quantize=quantize,
             compile_model=compile_model,
         )
+        # Inference entry point: disable dropout/norm updates so loaded
+        # checkpoints are deterministic without requiring callers to remember
+        # `.eval()` (training code explicitly calls `.train()`).
+        model.eval()
+        return model
 
     # =========================================================================
     # Quantization

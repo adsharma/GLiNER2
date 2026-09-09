@@ -12,7 +12,6 @@ from __future__ import annotations
 import importlib.util
 import logging
 import os
-import warnings
 from dataclasses import dataclass
 
 import torch
@@ -59,11 +58,11 @@ def load_extractor_tokenizer(repo_or_dir: str, hub_kwargs: dict | None = None):
     except AttributeError as exc:
         if "'list' object has no attribute 'keys'" not in str(exc):
             raise
-        warnings.warn(
-            "Checkpoint uses legacy list-valued extra_special_tokens metadata; "
-            "loading with compatibility normalization.",
-            UserWarning,
-            stacklevel=2,
+        # Legacy checkpoints serialize ``extra_special_tokens`` as a list.
+        # This is a known incompatibility, not a user error: normalize
+        # silently and keep the load warning-free (debug log only).
+        logger.debug(
+            "Normalizing legacy list-valued extra_special_tokens metadata"
         )
         return AutoTokenizer.from_pretrained(
             repo_or_dir, extra_special_tokens={}, **tokenizer_kwargs
@@ -193,18 +192,39 @@ class BaseExtractorModel(PreTrainedModel):
                     return FlashDebertaV2Model(config).float()
                 return FlashDebertaV2Model.from_pretrained(model_name).float()
             except Exception as error:  # noqa: BLE001 - optional backend boundary
-                warnings.warn(
+                logger.debug(
                     "FlashDeBERTa could not initialize; falling back to the "
-                    f"standard Transformers encoder ({error})",
-                    RuntimeWarning,
-                    stacklevel=2,
+                    "standard Transformers encoder (%s)",
+                    error,
                 )
+
+        # DeBERTaV2 has no SDPA kernel in this Transformers release; trying
+        # it always fails and only costs a wasted init attempt plus a noisy
+        # warning. Normalize to eager up front (silently).
+        if (
+            config.__class__.__name__ == "DebertaV2Config"
+            and attn_implementation == "sdpa"
+        ):
+            logger.debug("DebertaV2 does not support sdpa; using eager")
+            attn_implementation = "eager"
 
         def load(implementation: str | None) -> nn.Module:
             kwargs = {"trust_remote_code": True}
             if implementation:
                 kwargs["attn_implementation"] = implementation
             if encoder_config is not None:
+                # Fast path: weights are overwritten immediately by the
+                # checkpoint's state_dict, so skip the expensive random
+                # init (~7s for DeBERTa-v3-base) via meta-device construction.
+                try:
+                    with torch.device("meta"):
+                        encoder = AutoModel.from_config(config, **kwargs)
+                    return encoder.float().to_empty(device="cpu")
+                except Exception:
+                    logger.debug(
+                        "Meta-device encoder init failed; using standard init",
+                        exc_info=True,
+                    )
                 encoder = AutoModel.from_config(config, **kwargs)
             else:
                 encoder = AutoModel.from_pretrained(model_name, **kwargs)
@@ -221,11 +241,11 @@ class BaseExtractorModel(PreTrainedModel):
         except (TypeError, ValueError, ImportError) as error:
             if not attn_implementation or attn_implementation == "eager":
                 raise
-            warnings.warn(
-                f"Encoder rejected attn_implementation={attn_implementation!r}; "
-                f"falling back to 'eager' ({error})",
-                RuntimeWarning,
-                stacklevel=2,
+            logger.debug(
+                "Encoder rejected attn_implementation=%r; falling back to "
+                "'eager' (%s)",
+                attn_implementation,
+                error,
             )
             return load("eager")
 

@@ -34,7 +34,6 @@ from gliner2.inference.schema import (  # noqa: F401 - compatibility exports
 )
 from gliner2.processing.word_splitter import word_splitter_from
 from gliner2.processor import PreprocessedBatch
-from gliner2.training.trainer import ExtractorCollator
 
 if TYPE_CHECKING:
     from gliner2.api_client import GLiNER2API
@@ -108,6 +107,10 @@ class ExtractorRuntimeMixin:
         dataset = list(zip(texts, schema_dicts, strict=False))
 
         from torch.utils.data import DataLoader
+
+        # Local import: training.trainer pulls peft/numpy/optimizers and
+        # would slow every inference-only import if loaded at module top.
+        from gliner2.training.trainer import ExtractorCollator
 
         if max_len is None:
             if getattr(self, "_inference_collator", None) is None:
