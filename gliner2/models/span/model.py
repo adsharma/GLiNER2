@@ -151,16 +151,15 @@ class SpanExtractorModel(BaseExtractorModel):
         self._lora_layers = {}
         self._adapter_config = None
 
-        self._print_config(config)
+        self._log_config(config)
 
-    def _print_config(self, config):
-        print("=" * 60)
-        print("🧠 Model Configuration")
-        print("=" * 60)
-        print(f"Encoder model      : {config.model_name}")
-        print(f"Counting layer     : {config.counting_layer}")
-        print(f"Token pooling      : {config.token_pooling}")
-        print("=" * 60)
+    def _log_config(self, config):
+        logger.info(
+            "Model configuration: encoder=%s counting_layer=%s token_pooling=%s",
+            config.model_name,
+            config.counting_layer,
+            config.token_pooling,
+        )
 
     # =========================================================================
     # Main Forward Pass
@@ -247,7 +246,7 @@ class SpanExtractorModel(BaseExtractorModel):
                 valid_samples += 1
 
             except Exception as e:
-                print(f"Error processing sample {i}: {e}")
+                logger.warning("Error processing sample %d: %s", i, e)
                 zero = torch.tensor(0.0, device=device)
                 cls_losses.append(zero)
                 struct_losses.append(zero)
@@ -737,7 +736,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # Quantization
     # =========================================================================
 
-    def quantize(self) -> 'Extractor':
+    def quantize(self) -> "SpanExtractorModel":
         """Convert all model parameters to float16 for faster inference.
 
         Returns:
@@ -760,7 +759,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # torch.compile
     # =========================================================================
 
-    def compile(self) -> 'Extractor':
+    def compile(self, dynamic: bool = True) -> "SpanExtractorModel":
         """Compile tensor subgraphs with ``torch.compile(dynamic=True)``.
 
         Three components are compiled (all verified 0 graph breaks):
@@ -784,12 +783,15 @@ class SpanExtractorModel(BaseExtractorModel):
                                             map_location="cuda")
             model.compile()
         """
-        self.encoder = torch.compile(self.encoder, dynamic=True)
+        self.encoder = torch.compile(self.encoder, dynamic=dynamic)
         self._compute_span_rep_core = torch.compile(
-            self._compute_span_rep_core, dynamic=True,
+            self._compute_span_rep_core, dynamic=dynamic,
         )
-        self.count_embed = torch.compile(self.count_embed, dynamic=True)
-        logger.info("Compiled encoder, span-rep, and count-embed with torch.compile(dynamic=True)")
+        self.count_embed = torch.compile(self.count_embed, dynamic=dynamic)
+        logger.info(
+            "Compiled encoder, span-rep, and count-embed with torch.compile(dynamic=%s)",
+            dynamic,
+        )
         return self
 
     # =========================================================================
@@ -841,7 +843,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # Legacy adapter API (deprecated — PendingDeprecationWarning)
     # =========================================================================
 
-    def load_adapter(self, adapter_path: str) -> 'Extractor':
+    def load_adapter(self, adapter_path: str) -> "SpanExtractorModel":
         """Load a LoRA adapter onto this model."""
         warnings.warn(
             "Extractor.load_adapter is deprecated; use PeftModel.from_pretrained() "
@@ -853,7 +855,7 @@ class SpanExtractorModel(BaseExtractorModel):
         self._adapter_config = LoRAAdapterConfig.load(p) if (p / "adapter_config.json").exists() else None
         return self
 
-    def unload_adapter(self) -> 'Extractor':
+    def unload_adapter(self) -> "SpanExtractorModel":
         """Unload current LoRA adapter, restoring base model."""
         warnings.warn(
             "Extractor.unload_adapter is deprecated; use PeftModel.merge_and_unload().",
@@ -865,7 +867,7 @@ class SpanExtractorModel(BaseExtractorModel):
             self._adapter_config = None
         return self
 
-    def merge_lora(self) -> 'Extractor':
+    def merge_lora(self) -> "SpanExtractorModel":
         """Merge LoRA weights into base model and remove adapter structure."""
         warnings.warn(
             "Extractor.merge_lora is deprecated; use PeftModel.merge_and_unload().",
