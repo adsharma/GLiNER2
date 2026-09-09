@@ -31,7 +31,7 @@ from gliner2.configuration import ExtractorConfig
 logger = logging.getLogger(__name__)
 
 
-def load_extractor_tokenizer(repo_or_dir: str):
+def load_extractor_tokenizer(repo_or_dir: str, hub_kwargs: dict | None = None):
     """Load checkpoint tokenizers across Transformers metadata versions.
 
     Older GLiNER2 checkpoints serialized ``extra_special_tokens`` as a list.
@@ -39,9 +39,24 @@ def load_extractor_tokenizer(repo_or_dir: str):
     and fail before ``SchemaTransformer`` can register GLiNER2's special tokens.
     Retry only that known incompatibility while leaving all other load failures
     untouched.
+
+    ``hub_kwargs`` (``cache_dir``, ``local_files_only``, ``token``,
+    ``revision``) are forwarded so cached/offline loads never re-hit the
+    network just to re-resolve tokenizer files.
     """
+    options = dict(hub_kwargs or {})
+    # AutoTokenizer does not accept `proxies`/`subfolder`-as-None the same way;
+    # only forward the options it understands.
+    tokenizer_kwargs = {
+        key: options[key]
+        for key in ("cache_dir", "local_files_only", "token", "revision", "subfolder")
+        if key in options and options[key] is not None
+    }
+    # Local directories must not receive Hub-only flags.
+    if os.path.isdir(str(repo_or_dir)):
+        tokenizer_kwargs.pop("local_files_only", None)
     try:
-        return AutoTokenizer.from_pretrained(repo_or_dir)
+        return AutoTokenizer.from_pretrained(repo_or_dir, **tokenizer_kwargs)
     except AttributeError as exc:
         if "'list' object has no attribute 'keys'" not in str(exc):
             raise
@@ -52,7 +67,7 @@ def load_extractor_tokenizer(repo_or_dir: str):
             stacklevel=2,
         )
         return AutoTokenizer.from_pretrained(
-            repo_or_dir, extra_special_tokens={}
+            repo_or_dir, extra_special_tokens={}, **tokenizer_kwargs
         )
 
 

@@ -2098,7 +2098,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
             tokenizer_source = os.path.join(
                 str(repo_or_dir), str(hub_kwargs["subfolder"])
             )
-        tokenizer = load_extractor_tokenizer(tokenizer_source)
+        tokenizer = load_extractor_tokenizer(tokenizer_source, hub_kwargs)
         model = cls(
             config,
             encoder_config=encoder_config,

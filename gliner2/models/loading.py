@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from typing import Any, Dict, Mapping, MutableMapping, Tuple
 
 import torch
@@ -73,12 +74,21 @@ def checkpoint_file(
             parts.append(str(subfolder))
         parts.append(filename)
         return os.path.join(*parts)
-    return hf_hub_download(
+    started = time.perf_counter()
+    path = hf_hub_download(
         repo_id=str(repo_or_dir),
         filename=filename,
         subfolder=subfolder,
         **options,
     )
+    logger.debug(
+        "Resolved %s/%s in %.2fs (local_files_only=%s)",
+        repo_or_dir,
+        filename,
+        time.perf_counter() - started,
+        options.get("local_files_only", False),
+    )
+    return path
 
 
 def load_checkpoint_state_dict(
@@ -95,7 +105,15 @@ def load_checkpoint_state_dict(
 
     if safetensors_path is not None and os.path.isfile(safetensors_path):
         try:
-            return load_file(safetensors_path)
+            started = time.perf_counter()
+            state_dict = load_file(safetensors_path)
+            logger.debug(
+                "Loaded safetensors %s (%d tensors) in %.2fs",
+                safetensors_path,
+                len(state_dict),
+                time.perf_counter() - started,
+            )
+            return state_dict
         except Exception as exc:  # corrupt/incompatible data must not be hidden
             raise RuntimeError(
                 f"Failed to read safetensors checkpoint {safetensors_path!r}: {exc}"
