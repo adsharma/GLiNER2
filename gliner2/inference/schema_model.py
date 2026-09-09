@@ -5,7 +5,10 @@ This module provides validation models for creating GLiNER2 schemas
 from JSON or dictionary inputs.
 """
 
-from typing import Any, Dict, List, Literal, Optional, Union
+from __future__ import annotations
+
+from typing import Any, Literal
+
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 
@@ -20,18 +23,16 @@ class FieldInput(BaseModel):
     """
     name: str = Field(..., min_length=1, description="Field name")
     dtype: Literal["str", "list"] = Field(default="list", description="Data type")
-    choices: Optional[List[str]] = Field(default=None, description="Valid choices")
-    description: Optional[str] = Field(default=None, description="Field description")
-    cardinality: Optional[
-        Literal["optional_one", "required_one", "zero_or_more", "one_or_more"]
-    ] = Field(default=None, description="Record field cardinality")
+    choices: list[str] | None = Field(default=None, description="Valid choices")
+    description: str | None = Field(default=None, description="Field description")
+    cardinality: Literal["optional_one", "required_one", "zero_or_more", "one_or_more"] | None = Field(default=None, description="Record field cardinality")
     exclusive: bool = Field(
         default=False, description="A mention bound here cannot bind elsewhere"
     )
 
     @field_validator('choices')
     @classmethod
-    def validate_choices(cls, v: Optional[List[str]]) -> Optional[List[str]]:
+    def validate_choices(cls, v: list[str] | None) -> list[str] | None:
         """Ensure choices list is not empty if provided."""
         if v is not None and len(v) == 0:
             raise ValueError("choices must contain at least one option")
@@ -47,17 +48,15 @@ class StructureInput(BaseModel):
         anchor: Anchor field name (required when mode == 'natural')
         occurrence_policy: How repeated surfaces are handled during training
     """
-    fields: List[FieldInput] = Field(..., min_length=1, description="List of fields")
-    mode: Optional[Literal["natural", "latent", "anchorless"]] = Field(
+    fields: list[FieldInput] = Field(..., min_length=1, description="List of fields")
+    mode: Literal["natural", "latent", "anchorless"] | None = Field(
         default=None, description="Record formation mode"
     )
-    anchor: Optional[str] = Field(default=None, description="Anchor field name")
-    occurrence_policy: Optional[
-        Literal["all", "first", "error_on_ambiguous", "latent_all"]
-    ] = Field(default=None, description="Repeated-surface handling")
+    anchor: str | None = Field(default=None, description="Anchor field name")
+    occurrence_policy: Literal["all", "first", "error_on_ambiguous", "latent_all"] | None = Field(default=None, description="Repeated-surface handling")
 
     @model_validator(mode='after')
-    def validate_record_mode(self) -> 'StructureInput':
+    def validate_record_mode(self) -> StructureInput:
         if self.mode == "natural":
             if not self.anchor:
                 # Default anchor = first declared field (declaration order).
@@ -79,12 +78,12 @@ class ClassificationInput(BaseModel):
         multi_label: Whether multiple labels can be selected
     """
     task: str = Field(..., min_length=1, description="Task name")
-    labels: List[str] = Field(..., min_length=2, description="Classification labels")
+    labels: list[str] = Field(..., min_length=2, description="Classification labels")
     multi_label: bool = Field(default=False, description="Multi-label classification")
 
     @field_validator('labels')
     @classmethod
-    def validate_labels(cls, v: List[str]) -> List[str]:
+    def validate_labels(cls, v: list[str]) -> list[str]:
         """Ensure labels are unique and non-empty."""
         if len(v) != len(set(v)):
             raise ValueError("labels must be unique")
@@ -102,19 +101,19 @@ class SchemaInput(BaseModel):
         classifications: List of classification task definitions
         relations: List of relation types or dict mapping types to config
     """
-    entities: Optional[Union[List[str], Dict[str, str]]] = Field(
+    entities: list[str] | dict[str, str] | None = Field(
         default=None,
         description="Entity types"
     )
-    structures: Optional[Dict[str, StructureInput]] = Field(
+    structures: dict[str, StructureInput] | None = Field(
         default=None,
         description="Structure definitions"
     )
-    classifications: Optional[List[ClassificationInput]] = Field(
+    classifications: list[ClassificationInput] | None = Field(
         default=None,
         description="Classification tasks"
     )
-    relations: Optional[Union[List[str], Dict[str, Dict[str, Any]]]] = Field(
+    relations: list[str] | dict[str, dict[str, Any]] | None = Field(
         default=None,
         description="Relation types"
     )
@@ -123,8 +122,8 @@ class SchemaInput(BaseModel):
     @classmethod
     def validate_entities(
             cls,
-            v: Optional[Union[List[str], Dict[str, str]]]
-    ) -> Optional[Union[List[str], Dict[str, str]]]:
+            v: list[str] | dict[str, str] | None
+    ) -> list[str] | dict[str, str] | None:
         """Validate entities format."""
         if v is None:
             return v
@@ -148,8 +147,8 @@ class SchemaInput(BaseModel):
     @classmethod
     def validate_structures(
             cls,
-            v: Optional[Dict[str, StructureInput]]
-    ) -> Optional[Dict[str, StructureInput]]:
+            v: dict[str, StructureInput] | None
+    ) -> dict[str, StructureInput] | None:
         """Validate structures format."""
         if v is None:
             return v
@@ -165,8 +164,8 @@ class SchemaInput(BaseModel):
     @classmethod
     def validate_classifications(
             cls,
-            v: Optional[List[ClassificationInput]]
-    ) -> Optional[List[ClassificationInput]]:
+            v: list[ClassificationInput] | None
+    ) -> list[ClassificationInput] | None:
         """Validate classifications format."""
         if v is None:
             return v
@@ -185,8 +184,8 @@ class SchemaInput(BaseModel):
     @classmethod
     def validate_relations(
             cls,
-            v: Optional[Union[List[str], Dict[str, Dict[str, Any]]]]
-    ) -> Optional[Union[List[str], Dict[str, Dict[str, Any]]]]:
+            v: list[str] | dict[str, dict[str, Any]] | None
+    ) -> list[str] | dict[str, dict[str, Any]] | None:
         """Validate relations format."""
         if v is None:
             return v
@@ -207,7 +206,7 @@ class SchemaInput(BaseModel):
         return v
 
     @model_validator(mode='after')
-    def validate_at_least_one_section(self) -> 'SchemaInput':
+    def validate_at_least_one_section(self) -> SchemaInput:
         """Ensure at least one section is provided."""
         if all(
                 getattr(self, field) is None

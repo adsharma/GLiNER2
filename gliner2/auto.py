@@ -7,7 +7,7 @@ returns the matching public model class. Legacy checkpoints without an
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Dict, Optional, Type
+from typing import Any, ClassVar
 
 from gliner2.configuration import (
     ExtractorConfig,
@@ -48,14 +48,14 @@ def _ensure_registered() -> None:
 class AutoExtractor:
     """Registry-based dispatcher over extractor architectures."""
 
-    _registry: ClassVar[Dict[str, Type]] = {}
+    _registry: ClassVar[dict[str, type]] = {}
 
     # -- registry -----------------------------------------------------------
     @classmethod
     def register(
         cls,
         architecture: str,
-        model_class: Type,
+        model_class: type,
         *,
         exist_ok: bool = False,
     ) -> None:
@@ -70,7 +70,7 @@ class AutoExtractor:
         cls._registry[name] = model_class
 
     @classmethod
-    def _resolve_class(cls, architecture: str) -> Type:
+    def _resolve_class(cls, architecture: str) -> type:
         _ensure_registered()
         name = normalize_architecture(architecture)
         if name not in cls._registry:
@@ -92,8 +92,8 @@ class AutoExtractor:
         cls,
         pretrained_model_name_or_path,
         *model_args: Any,
-        architecture: Optional[str] = None,
-        config: Optional[ExtractorConfig] = None,
+        architecture: str | None = None,
+        config: ExtractorConfig | None = None,
         allow_architecture_override: bool = False,
         **kwargs: Any,
     ):
@@ -130,7 +130,7 @@ class AutoExtractor:
         )
 
 
-def _load_config(path, hub_kwargs: Dict[str, Any]) -> ExtractorConfig:
+def _load_config(path, hub_kwargs: dict[str, Any]) -> ExtractorConfig:
     """Load an ``ExtractorConfig`` from a local dir or the Hub."""
     config_file = checkpoint_file(str(path), "config.json", hub_kwargs)
     return ExtractorConfig.from_pretrained(config_file)

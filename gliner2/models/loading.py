@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any, Dict, Mapping, MutableMapping, Tuple
+from collections.abc import Mapping, MutableMapping
+from typing import Any
 
 import torch
 from huggingface_hub import hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 from safetensors.torch import load_file
-
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,7 @@ def split_load_kwargs(
     kwargs: Mapping[str, Any],
     *,
     context: str = "from_pretrained",
-) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Validate and split model options from Hub-only options."""
     unknown = sorted(set(kwargs) - LOAD_OPTIONS)
     if unknown:

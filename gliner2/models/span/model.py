@@ -13,28 +13,27 @@ This model accepts PreprocessedBatch directly for efficient GPU-only forward
 passes.
 """
 
+from __future__ import annotations
+
 import logging
 import os
 import tempfile
 import warnings
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from peft import PeftModel
 
 import torch
 import torch.nn.functional as F
-
-logger = logging.getLogger(__name__)
-from gliner2.layers import CountLSTMoE, CountLSTM, create_mlp, CountLSTMv2, SpanRepLayer
-from gliner2.processor import SchemaTransformer, PreprocessedBatch
 from safetensors.torch import save_file
 from transformers import AutoConfig
 
 # ``ExtractorConfig`` lives in ``gliner2.configuration`` so both span and
 # boundary architectures share one validated config.
 from gliner2.configuration import ExtractorConfig
+from gliner2.layers import CountLSTM, CountLSTMoE, CountLSTMv2, SpanRepLayer, create_mlp
 from gliner2.models.base import BaseExtractorModel, load_extractor_tokenizer
 from gliner2.models.loading import (
     apply_post_load_options,
@@ -43,6 +42,9 @@ from gliner2.models.loading import (
     reconcile_encoder_embeddings,
     split_load_kwargs,
 )
+from gliner2.processor import PreprocessedBatch, SchemaTransformer
+
+logger = logging.getLogger(__name__)
 
 
 class SpanExtractorModel(BaseExtractorModel):
@@ -74,7 +76,7 @@ class SpanExtractorModel(BaseExtractorModel):
         config: ExtractorConfig,
         encoder_config=None,
         tokenizer=None,
-        use_flashdeberta: Optional[bool] = None,
+        use_flashdeberta: bool | None = None,
         word_splitter=None,
     ):
         super().__init__(config)
@@ -169,7 +171,7 @@ class SpanExtractorModel(BaseExtractorModel):
             self,
             batch: PreprocessedBatch,
             return_individual_losses: bool = False
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         """
         Forward pass on preprocessed batch.
 
@@ -206,7 +208,7 @@ class SpanExtractorModel(BaseExtractorModel):
         if span_samples:
             span_embs = [all_token_embs[i] for i in span_samples]
             span_results = self.compute_span_rep_batched(span_embs)
-            for idx, si in zip(span_samples, span_results):
+            for idx, si in zip(span_samples, span_results, strict=False):
                 all_span_info[idx] = si
 
         # Compute losses for each sample
@@ -286,7 +288,7 @@ class SpanExtractorModel(BaseExtractorModel):
 
         return result
 
-    def _empty_loss_dict(self) -> Dict[str, torch.Tensor]:
+    def _empty_loss_dict(self) -> dict[str, torch.Tensor]:
         """Return empty loss dictionary."""
         device = next(self.parameters()).device
         return {
@@ -304,7 +306,7 @@ class SpanExtractorModel(BaseExtractorModel):
     def _encode_batch(
             self,
             batch: PreprocessedBatch
-    ) -> Tuple[List[torch.Tensor], List[List[torch.Tensor]]]:
+    ) -> tuple[list[torch.Tensor], list[list[torch.Tensor]]]:
         """
         Encode batch through transformer and extract embeddings.
 
@@ -336,12 +338,12 @@ class SpanExtractorModel(BaseExtractorModel):
     def _compute_sample_loss(
             self,
             token_embeddings: torch.Tensor,
-            embs_per_schema: List[List[torch.Tensor]],
-            task_types: List[str],
-            structure_labels: List[Any],
+            embs_per_schema: list[list[torch.Tensor]],
+            task_types: list[str],
+            structure_labels: list[Any],
             device: torch.device,
-            span_info: Optional[Dict[str, Any]] = None
-    ) -> Dict[str, torch.Tensor]:
+            span_info: dict[str, Any] | None = None
+    ) -> dict[str, torch.Tensor]:
         """
         Compute all losses for a single sample.
 
@@ -421,7 +423,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # Span Representation
     # =========================================================================
 
-    def compute_span_rep(self, token_embeddings: torch.Tensor) -> Dict[str, Any]:
+    def compute_span_rep(self, token_embeddings: torch.Tensor) -> dict[str, Any]:
         """
         Compute span representations for token embeddings.
 
@@ -471,8 +473,8 @@ class SpanExtractorModel(BaseExtractorModel):
 
     def compute_span_rep_batched(
             self,
-            token_embs_list: List[torch.Tensor],
-    ) -> List[Dict[str, Any]]:
+            token_embs_list: list[torch.Tensor],
+    ) -> list[dict[str, Any]]:
         """
         Batch span rep computation across multiple samples.
 
@@ -529,7 +531,7 @@ class SpanExtractorModel(BaseExtractorModel):
             self,
             padded: torch.Tensor,
             text_len_t: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Dense-tensor span computation (compile-friendly).
 
         Args:
@@ -571,7 +573,7 @@ class SpanExtractorModel(BaseExtractorModel):
             self,
             span_rep: torch.Tensor,
             schema_emb: torch.Tensor,
-            structure: List[Any],
+            structure: list[Any],
             span_mask: torch.Tensor,
             masking_rate: float = 0.5
     ) -> torch.Tensor:
@@ -736,7 +738,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # Quantization
     # =========================================================================
 
-    def quantize(self) -> "SpanExtractorModel":
+    def quantize(self) -> SpanExtractorModel:
         """Convert all model parameters to float16 for faster inference.
 
         Returns:
@@ -759,7 +761,7 @@ class SpanExtractorModel(BaseExtractorModel):
     # torch.compile
     # =========================================================================
 
-    def compile(self, dynamic: bool = True) -> "SpanExtractorModel":
+    def compile(self, dynamic: bool = True) -> SpanExtractorModel:
         """Compile tensor subgraphs with ``torch.compile(dynamic=True)``.
 
         Three components are compiled (all verified 0 graph breaks):
@@ -803,9 +805,9 @@ class SpanExtractorModel(BaseExtractorModel):
         r: int = 8,
         alpha: float = 16.0,
         dropout: float = 0.0,
-        targets: Optional[List[str]] = None,
+        targets: list[str] | None = None,
         use_dora: bool = False,
-    ) -> "PeftModel":
+    ) -> PeftModel:
         """Apply LoRA adapters and return a PeftModel ready for training.
 
         Args:
@@ -818,8 +820,10 @@ class SpanExtractorModel(BaseExtractorModel):
         Returns:
             PeftModel wrapping this Extractor.
         """
-        from peft import LoraConfig as PeftLoraConfig, get_peft_model
-        from gliner2.training.lora import _resolve_targets, _cast_lora_dtype
+        from peft import LoraConfig as PeftLoraConfig
+        from peft import get_peft_model
+
+        from gliner2.training.lora import _cast_lora_dtype, _resolve_targets
 
         # Pin ``base_model_name_or_path`` up front so adapters saved via
         # ``PeftModel.save_pretrained`` always carry a concrete identifier
@@ -843,19 +847,19 @@ class SpanExtractorModel(BaseExtractorModel):
     # Legacy adapter API (deprecated — PendingDeprecationWarning)
     # =========================================================================
 
-    def load_adapter(self, adapter_path: str) -> "SpanExtractorModel":
+    def load_adapter(self, adapter_path: str) -> SpanExtractorModel:
         """Load a LoRA adapter onto this model."""
         warnings.warn(
             "Extractor.load_adapter is deprecated; use PeftModel.from_pretrained() "
             "or Extractor.apply_lora().",
             PendingDeprecationWarning, stacklevel=2)
-        from gliner2.training.lora import load_lora_adapter, LoRAAdapterConfig
+        from gliner2.training.lora import LoRAAdapterConfig, load_lora_adapter
         self._lora_layers = load_lora_adapter(self, adapter_path, auto_unload=True)
         p = Path(adapter_path)
         self._adapter_config = LoRAAdapterConfig.load(p) if (p / "adapter_config.json").exists() else None
         return self
 
-    def unload_adapter(self) -> "SpanExtractorModel":
+    def unload_adapter(self) -> SpanExtractorModel:
         """Unload current LoRA adapter, restoring base model."""
         warnings.warn(
             "Extractor.unload_adapter is deprecated; use PeftModel.merge_and_unload().",
@@ -867,7 +871,7 @@ class SpanExtractorModel(BaseExtractorModel):
             self._adapter_config = None
         return self
 
-    def merge_lora(self) -> "SpanExtractorModel":
+    def merge_lora(self) -> SpanExtractorModel:
         """Merge LoRA weights into base model and remove adapter structure."""
         warnings.warn(
             "Extractor.merge_lora is deprecated; use PeftModel.merge_and_unload().",

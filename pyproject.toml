@@ -105,8 +105,7 @@ markers = [
 target-version = "py310"
 line-length = 100
 include = [
-    "gliner2/__init__.py",
-    "gliner2/training/__init__.py",
+    "gliner2/**/*.py",
     "packaging_tests/**/*.py",
 ]
 

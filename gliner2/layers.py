@@ -1,7 +1,8 @@
+from __future__ import annotations
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from typing import Optional
 
 
 class CompileSafeGRU(nn.Module):
@@ -307,7 +308,7 @@ class CountLSTMoE(nn.Module):
 # Span Representation Layer (from gliner package - copied to remove dependency)
 # =============================================================================
 
-def create_projection_layer(hidden_size: int, dropout: float, out_dim: Optional[int] = None) -> nn.Sequential:
+def create_projection_layer(hidden_size: int, dropout: float, out_dim: int | None = None) -> nn.Sequential:
     """Creates a two-layer projection network with ReLU activation and dropout.
 
     The projection layer expands the input by 4x in the hidden layer before

@@ -12,18 +12,16 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any
 
 from .constraints import (
     AnyOtherSelected,
-    Constraint,
     DictAssignment,
-    IsDefault,
     Iff,
+    IsDefault,
     Not,
 )
 from .errors import SchemaError
-from .schema import ClassificationSchema, TaskSpec, _RESERVED
+from .schema import _RESERVED, ClassificationSchema, TaskSpec
 
 _MODEL_KEYS = ("json_structures", "classifications", "entities", "relations",
                "json_descriptions", "entity_descriptions")
@@ -62,7 +60,7 @@ def _classification_entry(spec: TaskSpec) -> dict:
     }
     if spec.instruction:
         entry["prompt"] = spec.instruction
-    descs = {l.name: l.description for l in spec.labels if l.description}
+    descs = {label.name: label.description for label in spec.labels if label.description}
     if descs:
         entry["label_descriptions"] = descs
     if spec.examples:

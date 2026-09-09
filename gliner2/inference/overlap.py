@@ -8,8 +8,8 @@ all use the same explicit semantics.
 from __future__ import annotations
 
 import bisect
-from typing import Callable, List, Optional, Sequence, TypeVar
-
+from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 T = TypeVar("T")
 
@@ -29,9 +29,9 @@ _ALIASES = {
 
 
 def normalize_overlap_policy(
-    policy: Optional[str],
+    policy: str | None,
     *,
-    default: Optional[str] = None,
+    default: str | None = None,
 ) -> str:
     """Return a canonical overlap policy.
 
@@ -55,13 +55,13 @@ def normalize_overlap_policy(
 
 def resolve_overlaps(
     items: Sequence[T],
-    policy: Optional[str],
+    policy: str | None,
     *,
     score: Callable[[T], float],
     start: Callable[[T], int],
     end: Callable[[T], int],
-    default: Optional[str] = None,
-) -> List[T]:
+    default: str | None = None,
+) -> list[T]:
     """Resolve half-open spans with deterministic, shared semantics.
 
     Policies are applied after exact-boundary duplicates are collapsed to their
@@ -161,7 +161,7 @@ def resolve_overlaps(
         bisect.bisect_right(ends, int(start(item)), 0, index) - 1
         for index, (_, item) in enumerate(by_end)
     ]
-    best: List[tuple[float, tuple[int, ...]]] = [(0.0, ())]
+    best: list[tuple[float, tuple[int, ...]]] = [(0.0, ())]
 
     def selection_key(selection: tuple[int, ...]):
         rows = [by_end[index] for index in selection]

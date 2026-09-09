@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Optional
 
 import torch
 import torch.nn as nn
@@ -33,16 +32,16 @@ class PooledCandidates:
 
     indices: torch.LongTensor                 # [B,C,2]
     mask: torch.BoolTensor                    # [B,C]
-    proposal_logits: Optional[torch.Tensor]   # [B,C]
-    gold_mask: Optional[torch.BoolTensor]     # [B,C,Q]
-    compat_logits: Optional[torch.Tensor] = None  # [B,C]
-    stats: Optional[ProposalStats] = None
+    proposal_logits: torch.Tensor | None   # [B,C]
+    gold_mask: torch.BoolTensor | None     # [B,C,Q]
+    compat_logits: torch.Tensor | None = None  # [B,C]
+    stats: ProposalStats | None = None
 
     def to_candidate_batch(
         self,
         pair_logits: torch.Tensor,            # [B,C,Q]
         query_mask: torch.BoolTensor,
-        candidate_states: Optional[torch.Tensor] = None,  # [B,C,D]
+        candidate_states: torch.Tensor | None = None,  # [B,C,D]
     ) -> CandidateTensorBatch:
         """Adapt pooled internals to the stable public per-query contract."""
         b, c, _ = self.indices.shape
@@ -130,11 +129,11 @@ class DocumentCandidatePool(nn.Module):
         start_logits: torch.Tensor,          # [B,Q,N]
         end_logits: torch.Tensor,            # [B,Q,N]
         *,
-        gold_pairs: Optional[torch.LongTensor] = None,
-        gold_mask: Optional[torch.BoolTensor] = None,
+        gold_pairs: torch.LongTensor | None = None,
+        gold_mask: torch.BoolTensor | None = None,
         gold_injection_prob: float = 1.0,
         return_stats: bool = False,
-        generator: Optional[torch.Generator] = None,
+        generator: torch.Generator | None = None,
     ) -> PooledCandidates:
         b, n, d = boundary_states.shape
         q = query_mask.shape[1]
@@ -506,11 +505,11 @@ class SharedPoolScorer(nn.Module):
         pooled: PooledCandidates,
         start_logits: torch.Tensor,
         end_logits: torch.Tensor,
-        inside_prefix: Optional[torch.Tensor],
+        inside_prefix: torch.Tensor | None,
         text_lengths: torch.LongTensor,
         text_states: torch.Tensor,
         text_mask: torch.BoolTensor,
-        inside_prefix_mean: Optional[torch.Tensor] = None,
+        inside_prefix_mean: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         starts, ends = pooled.indices[..., 0], pooled.indices[..., 1]
         start_rep = gather_rows(self.start_projection(boundary_states), starts)

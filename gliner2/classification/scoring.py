@@ -14,9 +14,10 @@ by construction under any prompt-side transformation.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any
 
 import torch
 
@@ -126,7 +127,7 @@ class ClassificationScorer:
         self.device = resolve_device(model, device)
         self.dtype = resolve_dtype(model, dtype)
 
-    def to(self, device=None, dtype=None) -> "ClassificationScorer":
+    def to(self, device=None, dtype=None) -> ClassificationScorer:
         target_device = resolve_device(self.model, device or self.device)
         target_dtype = resolve_dtype(self.model, dtype or self.dtype)
         kwargs = {"device": target_device}
@@ -136,7 +137,7 @@ class ClassificationScorer:
         self.device, self.dtype = target_device, target_dtype
         return self
 
-    def eval(self) -> "ClassificationScorer":
+    def eval(self) -> ClassificationScorer:
         self.model.eval()
         if hasattr(self.processor, "change_mode"):
             self.processor.change_mode(is_training=False)
@@ -148,7 +149,7 @@ class ClassificationScorer:
 
     @torch.inference_mode()
     def batch_score(self, texts: Sequence[str], compiled, *, batch_size: int = 8,
-                    max_len: Optional[int] = None) -> list:
+                    max_len: int | None = None) -> list:
         texts = list(texts)
         if not texts:
             return []
@@ -161,7 +162,7 @@ class ClassificationScorer:
         for offset in range(0, len(texts), batch_size):
             chunk_texts = texts[offset:offset + batch_size]
             chunk_compiled = compiled_list[offset:offset + batch_size]
-            rows = list(zip(chunk_texts, [c.build() for c in chunk_compiled]))
+            rows = list(zip(chunk_texts, [c.build() for c in chunk_compiled], strict=False))
             batch = self.processor.collate_fn_inference(rows, max_len=max_len)
             batch = batch.to(
                 self.device,
@@ -181,7 +182,7 @@ class ClassificationScorer:
         return results
 
     def _normalize(self, compiled, n):
-        if isinstance(compiled, (list, tuple)):
+        if isinstance(compiled, list | tuple):
             if len(compiled) != n:
                 raise ValueError("schemas must have the same length as texts")
             return [compile_schema(c) for c in compiled]

@@ -15,11 +15,11 @@ import warnings
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
-from peft import LoraConfig as PeftLoraConfig, get_peft_model, PeftModel
+from peft import LoraConfig as PeftLoraConfig
+from peft import PeftModel, get_peft_model
 from peft.tuners.lora.layer import LoraLayer as _PeftLoraLayer
 from safetensors.torch import load_file, save_file
 
@@ -72,7 +72,7 @@ class LoRAConfig:
     r: int = 8
     alpha: float = 16.0
     dropout: float = 0.0
-    target_modules: List[str] = field(default_factory=lambda: ["encoder"])
+    target_modules: list[str] = field(default_factory=lambda: ["encoder"])
 
     def __post_init__(self) -> None:
         _deprecation("LoRAConfig", "peft.LoraConfig + Extractor.apply_lora()")
@@ -94,10 +94,10 @@ class LoRAAdapterConfig:
     lora_r: int = 8
     lora_alpha: float = 16.0
     lora_dropout: float = 0.0
-    target_modules: List[str] = field(default_factory=list)
+    target_modules: list[str] = field(default_factory=list)
     created_at: str = ""
 
-    def save(self, path: Union[str, Path]) -> None:
+    def save(self, path: str | Path) -> None:
         path = Path(path)
         path.mkdir(parents=True, exist_ok=True)
         if not self.created_at:
@@ -106,7 +106,7 @@ class LoRAAdapterConfig:
             json.dump(asdict(self), f, indent=2)
 
     @classmethod
-    def load(cls, path: Union[str, Path]) -> LoRAAdapterConfig:
+    def load(cls, path: str | Path) -> LoRAAdapterConfig:
         path = Path(path)
         cfg_file = path / "adapter_config.json" if path.is_dir() else path
         if not cfg_file.exists():
@@ -124,7 +124,7 @@ class LoRAAdapterConfig:
         return cls(**{k: v for k, v in data.items() if k in known})
 
     @classmethod
-    def is_adapter_path(cls, path: Union[str, Path]) -> bool:
+    def is_adapter_path(cls, path: str | Path) -> bool:
         path = Path(path)
         if path.is_dir():
             return (path / "adapter_config.json").exists()
@@ -142,7 +142,7 @@ LoRALayer = _PeftLoraLayer
 def apply_lora_to_model(
     model: nn.Module,
     config: LoRAConfig,
-) -> Tuple[nn.Module, Dict[str, LoRALayer]]:
+) -> tuple[nn.Module, dict[str, LoRALayer]]:
     _deprecation("apply_lora_to_model", "Extractor.apply_lora()")
     if not config.enabled:
         return model, {}
@@ -157,12 +157,12 @@ def apply_lora_to_model(
     return peft_model, layers
 
 
-def get_lora_parameters(model: nn.Module) -> List[nn.Parameter]:
+def get_lora_parameters(model: nn.Module) -> list[nn.Parameter]:
     _deprecation("get_lora_parameters", "model.parameters() with requires_grad filter")
     return [p for p in model.parameters() if p.requires_grad]
 
 
-def get_lora_state_dict(model: nn.Module) -> Dict[str, torch.Tensor]:
+def get_lora_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
     _deprecation("get_lora_state_dict", "peft.get_peft_model_state_dict()")
     from peft import get_peft_model_state_dict
     if isinstance(model, PeftModel):
@@ -186,7 +186,7 @@ def unmerge_lora_weights(model: nn.Module) -> int:
     return 0
 
 
-def count_lora_parameters(model: nn.Module) -> Tuple[int, int, float]:
+def count_lora_parameters(model: nn.Module) -> tuple[int, int, float]:
     _deprecation("count_lora_parameters", "manual parameter counting")
     lora_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
     total_params = sum(p.numel() for p in model.parameters())
@@ -202,7 +202,7 @@ def print_lora_info(model: nn.Module, config: LoRAConfig) -> None:
           f"trainable={lp:,}/{tp:,} ({pct:.2f}%)")
 
 
-def _count_lora_params_raw(model: nn.Module) -> Tuple[int, int, float]:
+def _count_lora_params_raw(model: nn.Module) -> tuple[int, int, float]:
     lp = sum(p.numel() for p in model.parameters() if p.requires_grad)
     tp = sum(p.numel() for p in model.parameters())
     return lp, tp, (lp / tp * 100) if tp > 0 else 0.0
@@ -231,7 +231,7 @@ def _is_peft_native_dir(path: Path) -> bool:
     return False
 
 
-def save_lora_adapter(model: nn.Module, save_path: Union[str, Path]) -> None:
+def save_lora_adapter(model: nn.Module, save_path: str | Path) -> None:
     _deprecation("save_lora_adapter", "PeftModel.save_pretrained()")
     save_path = Path(save_path)
     save_path.mkdir(parents=True, exist_ok=True)
@@ -245,14 +245,14 @@ def save_lora_adapter(model: nn.Module, save_path: Union[str, Path]) -> None:
 
         top_modules = sorted({n.split(".")[0] for n in target_mods if n})
 
-        legacy_state: Dict[str, torch.Tensor] = {}
+        legacy_state: dict[str, torch.Tensor] = {}
         for name, mod in model.named_modules():
             if not isinstance(mod, _PeftLoraLayer):
                 continue
             clean_name = name.replace("base_model.model.", "").replace("base_model.", "")
-            for adapter_key, mat in mod.lora_A.items():
+            for _adapter_key, mat in mod.lora_A.items():
                 legacy_state[f"{clean_name}.lora_A"] = mat.weight.data if hasattr(mat, "weight") else mat.data
-            for adapter_key, mat in mod.lora_B.items():
+            for _adapter_key, mat in mod.lora_B.items():
                 legacy_state[f"{clean_name}.lora_B"] = mat.weight.data if hasattr(mat, "weight") else mat.data
 
         save_file(legacy_state, str(save_path / "adapter_weights.safetensors"))
@@ -268,9 +268,9 @@ def save_lora_adapter(model: nn.Module, save_path: Union[str, Path]) -> None:
 
 def load_lora_adapter(
     model: nn.Module,
-    adapter_path: Union[str, Path],
+    adapter_path: str | Path,
     auto_unload: bool = True,
-) -> Dict[str, LoRALayer]:
+) -> dict[str, LoRALayer]:
     _deprecation("load_lora_adapter", "PeftModel.from_pretrained()")
     adapter_path = Path(adapter_path)
 
@@ -301,12 +301,12 @@ def load_lora_adapter(
                 base = mod.get_base_layer()
                 dtype = next(base.parameters()).dtype if base is not None else torch.float32
                 device = next(base.parameters()).device if base is not None else torch.device("cpu")
-                for adapter_name, mat in mod.lora_A.items():
+                for _adapter_name, mat in mod.lora_A.items():
                     if hasattr(mat, "weight"):
                         mat.weight.data.copy_(weights[a_key].to(device=device, dtype=dtype))
                     else:
                         mat.data.copy_(weights[a_key].to(device=device, dtype=dtype))
-                for adapter_name, mat in mod.lora_B.items():
+                for _adapter_name, mat in mod.lora_B.items():
                     if hasattr(mat, "weight"):
                         mat.weight.data.copy_(weights[b_key].to(device=device, dtype=dtype))
                     else:
@@ -332,7 +332,7 @@ def has_lora_adapter(model: nn.Module) -> bool:
     return isinstance(model, PeftModel) or any(isinstance(m, _PeftLoraLayer) for m in model.modules())
 
 
-def get_adapter_config(model: nn.Module) -> Optional[LoRAAdapterConfig]:
+def get_adapter_config(model: nn.Module) -> LoRAAdapterConfig | None:
     _deprecation("get_adapter_config", "model.peft_config")
     if not isinstance(model, PeftModel):
         return None

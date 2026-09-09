@@ -11,10 +11,11 @@ Unicode case folding can change length and corrupt offsets.
 from __future__ import annotations
 
 import re
-from typing import Any, Callable, Iterator, Optional, Tuple, Union
+from collections.abc import Callable, Iterator
+from typing import Any
 
-WordSplitter = Callable[[str, bool], Iterator[Tuple[str, int, int]]]
-WordSplitterSpec = Union[str, WordSplitter, type]
+WordSplitter = Callable[[str, bool], Iterator[tuple[str, int, int]]]
+WordSplitterSpec = str | WordSplitter | type
 
 
 class WhitespaceTokenSplitter:
@@ -31,7 +32,7 @@ class WhitespaceTokenSplitter:
         re.VERBOSE | re.IGNORECASE,
     )
 
-    def __call__(self, text: str, lower: bool = True) -> Iterator[Tuple[str, int, int]]:
+    def __call__(self, text: str, lower: bool = True) -> Iterator[tuple[str, int, int]]:
         # Match against the original text (the pattern is already case-insensitive)
         # so offsets index the caller's string, then lower-case only the token
         # value. Lower-casing the text first is unsafe because Unicode case
@@ -53,7 +54,7 @@ class CharLevelSplitter:
 
     _PATTERN = re.compile(r"[A-Za-z0-9@._\-+]+|\S")
 
-    def __call__(self, text: str, lower: bool = True) -> Iterator[Tuple[str, int, int]]:
+    def __call__(self, text: str, lower: bool = True) -> Iterator[tuple[str, int, int]]:
         for m in self._PATTERN.finditer(text):
             token = m.group()
             yield (token.lower() if lower else token), m.start(), m.end()
@@ -67,7 +68,7 @@ DEFAULT_WORD_SPLITTER = "whitespace"
 
 
 def resolve_word_splitter(
-    word_splitter: Optional[WordSplitterSpec] = None,
+    word_splitter: WordSplitterSpec | None = None,
 ) -> WordSplitter:
     """Resolve a built-in name, class, or callable to a splitter instance."""
     if word_splitter is None:
@@ -97,7 +98,7 @@ def resolve_word_splitter(
     )
 
 
-def word_splitter_from(owner: Any) -> Optional[WordSplitter]:
+def word_splitter_from(owner: Any) -> WordSplitter | None:
     """Return the active splitter on a model or facade, if one is attached."""
     processor = getattr(owner, "processor", None)
     if processor is None:

@@ -1,28 +1,11 @@
 """Architecture-neutral preprocessing contracts: query layouts and targets."""
 
+from __future__ import annotations
+
 from gliner2.processing.layouts import (
-    build_query_layout,
     SpanAnnotation,
+    build_query_layout,
     validate_target_graph,
-)
-from gliner2.processing.targets import (
-    MentionTarget,
-    ChoiceTarget,
-    InstanceTarget,
-    EdgeTarget,
-    LiteralTarget,
-    RecordFieldTarget,
-    RecordTarget,
-    TargetGraph,
-    PaddedTargetBatch,
-    TargetCapacityError,
-    char_span_to_word_boundaries,
-    inclusive_tokens_to_boundary_pair,
-    word_boundaries_to_char_span,
-    build_boundary_targets,
-    pad_target_graphs,
-    apply_truncation_policy,
-    normalize_surface_occurrences,
 )
 from gliner2.processing.records import (
     FieldCardinality,
@@ -31,6 +14,26 @@ from gliner2.processing.records import (
     compile_record_specs,
     normalize_record_metadata,
 )
+from gliner2.processing.targets import (
+    ChoiceTarget,
+    EdgeTarget,
+    InstanceTarget,
+    LiteralTarget,
+    MentionTarget,
+    PaddedTargetBatch,
+    RecordFieldTarget,
+    RecordTarget,
+    TargetCapacityError,
+    TargetGraph,
+    apply_truncation_policy,
+    build_boundary_targets,
+    char_span_to_word_boundaries,
+    inclusive_tokens_to_boundary_pair,
+    normalize_surface_occurrences,
+    pad_target_graphs,
+    word_boundaries_to_char_span,
+)
+
 __all__ = [
     "build_query_layout",
     "SpanAnnotation",

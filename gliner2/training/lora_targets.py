@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import torch.nn as nn
 
-
 ENCODER_PATTERNS = ("query", "key", "value", "dense")
 # Legacy fallback for models that predate ``task_module_names()``.
 TASK_MODULES = ("span_rep", "classifier", "count_embed", "count_pred")

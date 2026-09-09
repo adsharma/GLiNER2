@@ -15,12 +15,12 @@ from ..joint_ie.candidates import center_logit, sigmoid
 
 def task_utilities(spec, logits) -> dict:
     """Centered log-odds: positive means above the decision threshold."""
-    return {l: center_logit(v / spec.temperature, spec.threshold)
-            for l, v in logits.items()}
+    return {label: center_logit(v / spec.temperature, spec.threshold)
+            for label, v in logits.items()}
 
 
 def task_probabilities(spec, logits) -> dict:
-    return {l: sigmoid(v / spec.temperature) for l, v in logits.items()}
+    return {label: sigmoid(v / spec.temperature) for label, v in logits.items()}
 
 
 def retain(spec, logits, *, candidate_threshold, cap, rescued) -> frozenset:
@@ -35,12 +35,12 @@ def retain(spec, logits, *, candidate_threshold, cap, rescued) -> frozenset:
     rescued = frozenset(rescued)
     floor = spec.candidate_threshold if spec.candidate_threshold is not None else candidate_threshold
     # A non-finite (e.g. -inf) logit is impossible and is skipped entirely.
-    finite = {l: v for l, v in logits.items() if math.isfinite(v)}
+    finite = {label: v for label, v in logits.items() if math.isfinite(v)}
     probs = task_probabilities(spec, finite)
     utils = task_utilities(spec, finite)
-    keep = {l for l, p in probs.items() if p >= floor} | (rescued & set(finite))
+    keep = {label for label, p in probs.items() if p >= floor} | (rescued & set(finite))
     if len(keep) > cap:
-        ranked = sorted(keep, key=lambda l: (l not in rescued, -utils[l], l))
+        ranked = sorted(keep, key=lambda label: (label not in rescued, -utils[label], label))
         keep = set(ranked[:max(cap, len(rescued & set(finite)))])
     return frozenset(keep)
 
@@ -56,7 +56,7 @@ class LocalAssignment:
 
 
 def _utility_of(labels, utilities) -> float:
-    return float(sum(utilities[l] for l in labels))
+    return float(sum(utilities[label] for label in labels))
 
 
 def _all_subsets(items):
@@ -93,8 +93,8 @@ def enumerate_locals(spec, retained, utilities, *, bound_labels,
     maxl = min(spec.effective_max_labels(), len(retained))
 
     if spec.is_exclusive:
-        locals_ = [LocalAssignment(spec.name, frozenset({l}), utilities[l])
-                   for l in retained]
+        locals_ = [LocalAssignment(spec.name, frozenset({label}), utilities[label])
+                   for label in retained]
         return _sorted_locals(locals_)
 
     # A set predicate needs the full subset lattice; it dominates count coupling.
@@ -108,7 +108,7 @@ def enumerate_locals(spec, retained, utilities, *, bound_labels,
 
     bound = retained & frozenset(bound_labels)
     free = retained - bound
-    free_ranked = sorted(free, key=lambda l: (-utilities[l], l))
+    free_ranked = sorted(free, key=lambda label: (-utilities[label], label))
 
     locals_ = []
     for base in _all_subsets(bound):

@@ -20,15 +20,18 @@ Example:
 
 from __future__ import annotations
 
+from gliner2.auto import AutoExtractor
+from gliner2.inference.runtime import ExtractorRuntimeMixin
+
 # Back-compat re-exports: existing code that does
 #   ``from gliner2.inference.engine import Schema, RegexValidator``
 # continues to work unchanged.
 from gliner2.inference.schema import (  # noqa: F401 - compatibility exports
-    AttributeGroup, RegexValidator, StructureBuilder, Schema
+    AttributeGroup,
+    RegexValidator,
+    Schema,
+    StructureBuilder,
 )
-
-from gliner2.auto import AutoExtractor
-from gliner2.inference.runtime import ExtractorRuntimeMixin
 from gliner2.models.span.model import SpanExtractorModel
 
 

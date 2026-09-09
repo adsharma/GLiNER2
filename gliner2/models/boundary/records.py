@@ -24,26 +24,25 @@ global decoder implemented below.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from gliner2.models.candidates import CandidateSet
 from gliner2.models.boundary.constants import MASK_LOGIT
 from gliner2.models.boundary.validation import (
     filter_match_indices,
     safe_query_ids,
 )
-from gliner2.processing.records import FieldCardinality, RecordFieldSpec, RecordSpec
+from gliner2.models.candidates import CandidateSet
+from gliner2.processing.records import RecordFieldSpec, RecordSpec
 from gliner2.processing.targets import RecordTarget, TargetCapacityError
 from gliner2.training.matching import (
     build_dense_record_matching_cost,
     linear_sum_assignment,
 )
-
 
 # =============================================================================
 # Backward-compatible low-level primitives
@@ -70,9 +69,9 @@ class InstanceCandidateBatch:
 def create_anchor_instances(
     anchor_candidates: CandidateSet,
     anchor_query_id: int,
-) -> Tuple[InstanceCandidate, ...]:
+) -> tuple[InstanceCandidate, ...]:
     """One :class:`InstanceCandidate` per surviving anchor candidate."""
-    instances: List[InstanceCandidate] = []
+    instances: list[InstanceCandidate] = []
     for start, end, logit in anchor_candidates.for_query(anchor_query_id):
         instances.append(InstanceCandidate(anchor_query_id, start, end, float(logit)))
     return tuple(instances)
@@ -139,7 +138,7 @@ class RecordSetDecoder(nn.Module):
         self,
         inst: torch.Tensor,                      # [B, I, H]
         field_candidate_states: torch.Tensor,    # [B, F, C, H]
-        field_mask: Optional[torch.BoolTensor],   # [B, F, C]
+        field_mask: torch.BoolTensor | None,   # [B, F, C]
     ) -> torch.Tensor:
         b, f, c, h = field_candidate_states.shape
         ctx = field_candidate_states.reshape(b, f * c, h)              # [B, FC, H]
@@ -161,7 +160,7 @@ class RecordSetDecoder(nn.Module):
         self,
         field_query_states: torch.Tensor,        # [B, F, H]
         field_candidate_states: torch.Tensor,    # [B, F, C, H]
-        field_mask: Optional[torch.BoolTensor] = None,  # [B, F, C]
+        field_mask: torch.BoolTensor | None = None,  # [B, F, C]
     ) -> RecordSetOutput:
         b = field_candidate_states.shape[0]
         inst = self.instance_embed.unsqueeze(0).expand(b, -1, -1)     # [B, I, H]
@@ -192,16 +191,16 @@ class RecordGroupOutput:
 
     spec: RecordSpec
     object_logits: torch.Tensor                 # [Ni]
-    assign_logits: List[torch.Tensor]           # per field: [Ni, 1 + Cf]
-    field_query_ids: List[int]
-    field_specs: List[RecordFieldSpec]
-    field_spans: List[torch.LongTensor]         # per field: [Cf, 2] half-open
-    field_cand_mask: List[torch.BoolTensor]     # per field: [Cf]
-    field_cand_logits: List[torch.Tensor]       # per field: [Cf] pair logits
+    assign_logits: list[torch.Tensor]           # per field: [Ni, 1 + Cf]
+    field_query_ids: list[int]
+    field_specs: list[RecordFieldSpec]
+    field_spans: list[torch.LongTensor]         # per field: [Cf, 2] half-open
+    field_cand_mask: list[torch.BoolTensor]     # per field: [Cf]
+    field_cand_logits: list[torch.Tensor]       # per field: [Cf] pair logits
     # For natural/latent modes, the (field_index, candidate_index) seed of each
     # instance; None entries for anchorless learned queries.
-    instance_seed: List[Optional[Tuple[int, int]]]
-    instance_spans: List[Optional[Tuple[int, int]]]
+    instance_seed: list[tuple[int, int] | None]
+    instance_spans: list[tuple[int, int] | None]
 
     @property
     def num_instances(self) -> int:
@@ -218,7 +217,7 @@ class DenseRecordGroupOutput:
     instance_mask: torch.BoolTensor           # [I]
     field_membership: torch.BoolTensor        # [F,C_doc]
     pool_spans: torch.LongTensor              # [C_doc,2]
-    field_specs: Tuple[RecordFieldSpec, ...]
+    field_specs: tuple[RecordFieldSpec, ...]
     field_query_ids: torch.LongTensor         # [F]
     instance_pool_index: torch.LongTensor     # [I], -1 for learned queries
 
@@ -275,11 +274,11 @@ class RecordHead(nn.Module):
         self,
         inst_states: torch.Tensor,        # [Ni, H]
         field_query_states: torch.Tensor,  # [F, H]
-        field_cand_states: List[torch.Tensor],  # per field [Cf, H]
-    ) -> List[torch.Tensor]:
+        field_cand_states: list[torch.Tensor],  # per field [Cf, H]
+    ) -> list[torch.Tensor]:
         inst_q = self.inst_proj(inst_states)                       # [Ni, D]
         field_q = self.field_proj(field_query_states)              # [F, D]
-        out: List[torch.Tensor] = []
+        out: list[torch.Tensor] = []
         for f, cand in enumerate(field_cand_states):
             query = inst_q + field_q[f].unsqueeze(0)               # [Ni, D]
             null_col = query @ self.null_embed                     # [Ni]
@@ -292,7 +291,7 @@ class RecordHead(nn.Module):
         return out
 
     def _anchorless_states(
-        self, field_cand_states: List[torch.Tensor]
+        self, field_cand_states: list[torch.Tensor]
     ) -> torch.Tensor:
         inst = self.instance_embed                                 # [I, H]
         ctx = [c for c in field_cand_states if c.shape[0] > 0]
@@ -392,7 +391,7 @@ class RecordHead(nn.Module):
                 b, groups, 1, candidate_count
             ),
         ).squeeze(2)
-        pool_instance_mask = F.pad(
+        F.pad(
             pool_mask[:, None, :].expand(b, groups, -1),
             (0, instance_count - candidate_count),
         )
@@ -597,12 +596,12 @@ class RecordHead(nn.Module):
         ]
 
         # Gather per-field candidate tensors (state / span / mask / logit).
-        field_cand_states: List[torch.Tensor] = []
-        field_spans: List[torch.LongTensor] = []
-        field_cand_mask: List[torch.BoolTensor] = []
-        field_cand_logits: List[torch.Tensor] = []
+        field_cand_states: list[torch.Tensor] = []
+        field_spans: list[torch.LongTensor] = []
+        field_cand_mask: list[torch.BoolTensor] = []
+        field_cand_logits: list[torch.Tensor] = []
         cand_states_all = candidates.candidate_states
-        for qid, query_valid in zip(safe_field_query_ids, valid_query_ids):
+        for qid, query_valid in zip(safe_field_query_ids, valid_query_ids, strict=False):
             mask = candidates.valid_mask[sample_index, qid] & query_valid  # [C]
             keep = torch.nonzero(mask, as_tuple=False).flatten()
             spans = candidates.indices[sample_index, qid][keep]    # [Cf, 2]
@@ -615,8 +614,8 @@ class RecordHead(nn.Module):
 
         fq = query_states[safe_field_query_ids]                    # [F, H]
 
-        instance_seed: List[Optional[Tuple[int, int]]] = []
-        instance_spans: List[Optional[Tuple[int, int]]] = []
+        instance_seed: list[tuple[int, int] | None] = []
+        instance_spans: list[tuple[int, int] | None] = []
 
         if spec.mode == "natural":
             anchor_field_idx = field_query_ids.index(spec.anchor_query_id)
@@ -630,8 +629,8 @@ class RecordHead(nn.Module):
                 instance_seed.append((anchor_field_idx, c))
                 instance_spans.append((int(anchor_spans[c, 0]), int(anchor_spans[c, 1])))
         elif spec.mode == "latent":
-            seed_states: List[torch.Tensor] = []
-            seed_scores: List[torch.Tensor] = []
+            seed_states: list[torch.Tensor] = []
+            seed_scores: list[torch.Tensor] = []
             for f_idx, states in enumerate(field_cand_states):
                 if states.shape[0] == 0:
                     continue
@@ -698,13 +697,13 @@ __all__ = [
 class DecodedRecord:
     """One decoded record: field query id -> selected half-open token spans."""
 
-    fields: Dict[int, List[Tuple[int, int]]] = field(default_factory=dict)
-    field_scores: Dict[int, List[float]] = field(default_factory=dict)
-    anchor_span: Optional[Tuple[int, int]] = None
+    fields: dict[int, list[tuple[int, int]]] = field(default_factory=dict)
+    field_scores: dict[int, list[float]] = field(default_factory=dict)
+    anchor_span: tuple[int, int] | None = None
     score: float = 0.0
 
 
-def _dedup_key(rec: DecodedRecord) -> Tuple:
+def _dedup_key(rec: DecodedRecord) -> tuple:
     return tuple(
         (qid, tuple(sorted(spans)))
         for qid, spans in sorted(rec.fields.items())
@@ -718,7 +717,7 @@ def decode_group(
     field_threshold: float = 0.5,
     object_threshold: float = 0.5,
     temperature: float = 1.0,
-) -> List[DecodedRecord]:
+) -> list[DecodedRecord]:
     """Decode one record group into a list of :class:`DecodedRecord`."""
     ni = group.num_instances
     if ni == 0:
@@ -736,8 +735,8 @@ def decode_group(
     # highest-object instance claim its favorite candidate can force later
     # instances onto unrelated spans. Solve scalar fields jointly and allocate
     # each list candidate to its strongest instance.
-    scalar_choices: Dict[Tuple[int, int], Optional[Tuple[int, float]]] = {}
-    list_owners: Dict[Tuple[int, int], Tuple[int, float]] = {}
+    scalar_choices: dict[tuple[int, int], tuple[int, float] | None] = {}
+    list_owners: dict[tuple[int, int], tuple[int, float]] = {}
     for f_idx, fspec in enumerate(group.field_specs):
         if not fspec.exclusive or not selected_instances:
             continue
@@ -773,7 +772,7 @@ def decode_group(
             absent_cost[torch.arange(row_count), torch.arange(row_count)] = diagonal
             cost = torch.cat((candidate_cost, absent_cost), dim=-1)
             rows, cols = linear_sum_assignment(cost)
-            assignments = {int(row): int(col) for row, col in zip(rows, cols)}
+            assignments = {int(row): int(col) for row, col in zip(rows, cols, strict=False)}
             for row, inst in enumerate(selected_instances):
                 col = assignments.get(row, candidate_count + row)
                 if col >= candidate_count:
@@ -796,7 +795,7 @@ def decode_group(
                         float(probability),
                     )
 
-    records: List[DecodedRecord] = []
+    records: list[DecodedRecord] = []
     for inst in selected_instances:
         rec = DecodedRecord(score=float(obj_prob[inst]))
         anchor_field_idx = None
@@ -852,8 +851,8 @@ def decode_group(
                 if cand_logits.numel() == 0:
                     continue
                 probs = torch.sigmoid(cand_logits)
-                selected: List[Tuple[int, int]] = []
-                selected_scores: List[float] = []
+                selected: list[tuple[int, int]] = []
+                selected_scores: list[float] = []
                 for cand_idx in range(cand_logits.shape[0]):
                     if fspec.exclusive:
                         owner = list_owners.get((f_idx, cand_idx))
@@ -874,7 +873,7 @@ def decode_group(
             records.append(rec)
 
     if group.spec.mode in ("latent", "anchorless"):
-        best: Dict[Tuple, DecodedRecord] = {}
+        best: dict[tuple, DecodedRecord] = {}
         for rec in records:
             key = _dedup_key(rec)
             if key not in best or rec.score > best[key].score:
@@ -890,7 +889,7 @@ def decode_group(
     return records
 
 
-def derive_count(records: List[DecodedRecord]) -> int:
+def derive_count(records: list[DecodedRecord]) -> int:
     """Record count is the number of selected instances - never predicted."""
     return len(records)
 
@@ -899,7 +898,7 @@ def derive_count(records: List[DecodedRecord]) -> int:
 # Record training losses
 # =============================================================================
 
-def _span_index(field_spans: torch.LongTensor) -> Dict[Tuple[int, int], int]:
+def _span_index(field_spans: torch.LongTensor) -> dict[tuple[int, int], int]:
     return {(int(field_spans[i, 0]), int(field_spans[i, 1])): i for i in range(field_spans.shape[0])}
 
 
@@ -1068,8 +1067,8 @@ def build_dense_record_cost(
 def compute_dense_group_loss(
     group: DenseRecordGroupOutput,
     records: Sequence[RecordTarget],
-    gold_indicator: Optional[torch.BoolTensor] = None,
-) -> Dict[str, torch.Tensor]:
+    gold_indicator: torch.BoolTensor | None = None,
+) -> dict[str, torch.Tensor]:
     """Loss for the dense shared-pool representation."""
     device = group.object_logits.device
     zero = group.object_logits.new_zeros(())
@@ -1183,7 +1182,7 @@ def compute_dense_batch_loss(
     output: DenseRecordBatchOutput,
     gold_indicator: torch.BoolTensor,
     record_mask: torch.BoolTensor,
-) -> Dict[str, torch.Tensor]:
+) -> dict[str, torch.Tensor]:
     """Vectorized record loss; only Hungarian assignment remains per group."""
     device = output.object_logits.device
     record_mask = record_mask.to(device)
@@ -1340,7 +1339,7 @@ def compute_dense_batch_loss(
     return {"object_loss": object_loss, "field_loss": field_loss}
 
 
-def compute_group_loss(group: RecordGroupOutput, records: Sequence[RecordTarget]) -> Dict[str, torch.Tensor]:
+def compute_group_loss(group: RecordGroupOutput, records: Sequence[RecordTarget]) -> dict[str, torch.Tensor]:
     """Compute object and field-assignment losses for one record group."""
     device = group.object_logits.device
     zero = torch.zeros((), device=device)
@@ -1406,7 +1405,7 @@ def compute_group_loss(group: RecordGroupOutput, records: Sequence[RecordTarget]
     field_loss = zero
     valid_pairs = [
         (int(row), int(col))
-        for row, col in zip(row_ind.tolist(), col_ind.tolist())
+        for row, col in zip(row_ind.tolist(), col_ind.tolist(), strict=False)
         if 0 <= int(row) < ni and 0 <= int(col) < len(records)
     ]
     for row, col in valid_pairs:

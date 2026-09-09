@@ -5,12 +5,15 @@ This module handles all preprocessing for GLiNER2, with efficient batching
 via DataLoader collate functions for parallel preprocessing.
 """
 
+from __future__ import annotations
+
 import copy
 import logging
 import random
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Dict, Tuple, List, Optional
+from typing import Any
+
 import torch
 from transformers import AutoTokenizer
 
@@ -33,19 +36,19 @@ _TOKENIZE_CACHE_SIZE = 50_000
 @dataclass
 class TransformedRecord:
     """Single transformed record ready for batching."""
-    input_ids: List[int]
-    mapped_indices: List[Tuple[str, int, int]]
-    schema_tokens_list: List[List[str]]
-    text_tokens: List[str]
-    structure_labels: List[Any]
-    task_types: List[str]
-    start_token_idx: List[int]
-    end_token_idx: List[int]
+    input_ids: list[int]
+    mapped_indices: list[tuple[str, int, int]]
+    schema_tokens_list: list[list[str]]
+    text_tokens: list[str]
+    structure_labels: list[Any]
+    task_types: list[str]
+    start_token_idx: list[int]
+    end_token_idx: list[int]
     text: str
-    schema: Dict[str, Any]
+    schema: dict[str, Any]
     # Precomputed routing indices for fast embedding extraction
-    text_word_first_positions: List[int] = field(default_factory=list)
-    schema_special_positions: List[List[int]] = field(default_factory=list)
+    text_word_first_positions: list[int] = field(default_factory=list)
+    schema_special_positions: list[list[int]] = field(default_factory=list)
     num_schemas: int = field(init=False)
 
     def __post_init__(self):
@@ -57,22 +60,22 @@ class PreprocessedBatch:
     """GPU-ready batch for training/inference."""
     input_ids: torch.Tensor  # (batch, max_seq_len)
     attention_mask: torch.Tensor  # (batch, max_seq_len)
-    mapped_indices: List[List[Tuple]]  # Per-sample token mappings
-    schema_counts: List[int]  # Number of schemas per sample
-    original_lengths: List[int]  # Original sequence lengths
-    structure_labels: List[List[Any]]  # Ground truth labels
-    task_types: List[List[str]]  # Task types per schema
-    text_tokens: List[List[str]]  # Original text tokens
-    schema_tokens_list: List[List[List[str]]]  # Schema tokens per sample
-    start_mappings: List[List[int]]  # Char position start mappings
-    end_mappings: List[List[int]]  # Char position end mappings
-    original_texts: List[str]  # For result formatting
-    original_schemas: List[Dict]  # For result formatting
+    mapped_indices: list[list[tuple]]  # Per-sample token mappings
+    schema_counts: list[int]  # Number of schemas per sample
+    original_lengths: list[int]  # Original sequence lengths
+    structure_labels: list[list[Any]]  # Ground truth labels
+    task_types: list[list[str]]  # Task types per schema
+    text_tokens: list[list[str]]  # Original text tokens
+    schema_tokens_list: list[list[list[str]]]  # Schema tokens per sample
+    start_mappings: list[list[int]]  # Char position start mappings
+    end_mappings: list[list[int]]  # Char position end mappings
+    original_texts: list[str]  # For result formatting
+    original_schemas: list[dict]  # For result formatting
     # Precomputed routing indices for fast embedding extraction
     text_word_indices: torch.Tensor = None  # (batch, max_words) gather indices
     text_word_mask: torch.Tensor = None  # (batch, max_words)
-    text_word_counts: List[int] = None  # actual word count per sample
-    schema_special_indices: List[List[List[int]]] = None  # per-sample, per-schema positions
+    text_word_counts: list[int] = None  # actual word count per sample
+    schema_special_indices: list[list[list[int]]] = None  # per-sample, per-schema positions
     query_marker_indices: torch.Tensor = None  # (batch, max extractive queries)
     query_marker_mask: torch.Tensor = None
     query_group_index: torch.Tensor = None
@@ -86,7 +89,7 @@ class PreprocessedBatch:
     model_texts: tuple = ()  # tokenizer-facing (possibly mutated) text per sample
     record_specs: tuple = ()  # per-sample {task_index: RecordSpec}
 
-    def to(self, device: torch.device, dtype: torch.dtype = None) -> 'PreprocessedBatch':
+    def to(self, device: torch.device, dtype: torch.dtype = None) -> PreprocessedBatch:
         """Move tensors to device and optionally cast float tensors to dtype.
 
         Integer and boolean tensors are moved to the device but keep their
@@ -152,7 +155,7 @@ class PreprocessedBatch:
             record_specs=self.record_specs,
         )
 
-    def pin_memory(self) -> 'PreprocessedBatch':
+    def pin_memory(self) -> PreprocessedBatch:
         """Pin tensors to memory for faster GPU transfer."""
         return PreprocessedBatch(
             input_ids=self.input_ids.pin_memory(),
@@ -303,7 +306,7 @@ class SchemaTransformer:
             tokenizer=None,
             sampling_config: SamplingConfig = None,
             token_pooling: str = "first",
-            word_splitter: Optional[WordSplitterSpec] = None,
+            word_splitter: WordSplitterSpec | None = None,
     ):
         if model_name is None and tokenizer is None:
             raise ValueError("Either model_name or tokenizer must be provided.")
@@ -344,8 +347,8 @@ class SchemaTransformer:
 
     def collate_fn_train(
             self,
-            batch: List[Tuple[str, Dict]],
-            max_len: Optional[int] = None,
+            batch: list[tuple[str, dict]],
+            max_len: int | None = None,
             *,
             error_policy: str = "raise",
             architecture: str = "span",
@@ -389,12 +392,12 @@ class SchemaTransformer:
 
     def collate_fn_inference(
             self,
-            batch: List[Tuple[str, Any]],
-            max_len: Optional[int] = None,
+            batch: list[tuple[str, Any]],
+            max_len: int | None = None,
             *,
             error_policy: str = "fallback",
             architecture: str = "span",
-            build_targets: Optional[bool] = None,
+            build_targets: bool | None = None,
             max_gold_per_query: int = 32,
             on_capacity_exceeded: str = "raise",
             ignore_missing_entities: bool = False,
@@ -434,7 +437,7 @@ class SchemaTransformer:
             *,
             is_training: bool,
             max_gold_per_query: int = 32,
-            build_targets: Optional[bool] = None,
+            build_targets: bool | None = None,
             on_capacity_exceeded: str = "raise",
             ignore_missing_entities: bool = False,
     ) -> PreprocessedBatch:
@@ -470,7 +473,7 @@ class SchemaTransformer:
     def transform_and_format(
             self,
             text: str,
-            schema: Dict[str, Any]
+            schema: dict[str, Any]
     ) -> TransformedRecord:
         """
         Transform and format a single record.
@@ -494,8 +497,8 @@ class SchemaTransformer:
 
     def _collate_batch(
             self,
-            batch: List[Tuple[str, Any]],
-            max_len: Optional[int] = None,
+            batch: list[tuple[str, Any]],
+            max_len: int | None = None,
             error_policy: str = "raise",
     ) -> PreprocessedBatch:
         """Internal collate implementation.
@@ -539,7 +542,7 @@ class SchemaTransformer:
 
         return self._pad_batch(transformed_records)
 
-    def _transform_record(self, record: Dict[str, Any], max_len: Optional[int] = None) -> TransformedRecord:
+    def _transform_record(self, record: dict[str, Any], max_len: int | None = None) -> TransformedRecord:
         """Transform a single record (internal).
 
         Args:
@@ -611,7 +614,7 @@ class SchemaTransformer:
 
     def _pad_batch(
             self,
-            records: List[TransformedRecord]
+            records: list[TransformedRecord]
     ) -> PreprocessedBatch:
         """Pad transformed records into a batch."""
         if not records:
@@ -665,7 +668,7 @@ class SchemaTransformer:
             groups = torch.zeros((batch_size, width), dtype=torch.long)
             for i, values in enumerate(routes):
                 if values:
-                    positions, group_ids = zip(*values)
+                    positions, group_ids = zip(*values, strict=False)
                     count = len(values)
                     indices[i, :count] = torch.tensor(positions, dtype=torch.long)
                     groups[i, :count] = torch.tensor(group_ids, dtype=torch.long)
@@ -721,7 +724,7 @@ class SchemaTransformer:
             original_schemas=[],
         )
 
-    def _create_fallback_record(self, text: str, schema: Dict) -> TransformedRecord:
+    def _create_fallback_record(self, text: str, schema: dict) -> TransformedRecord:
         """Create minimal valid record for failed transformations."""
         dummy_tokens = [
             "(", "[P]", "dummy", "(", "[E]", "entity", ")", ")"
@@ -745,7 +748,7 @@ class SchemaTransformer:
     # Internal: Schema Processing
     # =========================================================================
 
-    def _build_classification_prefix(self, schema: Dict[str, Any]) -> List[str]:
+    def _build_classification_prefix(self, schema: dict[str, Any]) -> list[str]:
         """Build classification prefix tokens."""
         prefix_tokens = []
 
@@ -779,7 +782,7 @@ class SchemaTransformer:
 
         return prefix_tokens
 
-    def _wrap_classification_fields(self, schema: Dict, prefix: List[str]):
+    def _wrap_classification_fields(self, schema: dict, prefix: list[str]):
         """Wrap classification field values with [selection] prefix."""
 
         def wrap(val):
@@ -805,7 +808,7 @@ class SchemaTransformer:
                     raw = fval["value"] if isinstance(fval, dict) else fval
                     fields[fname] = wrap(raw)
 
-    def _infer_from_json(self, schema: Dict[str, Any]) -> Dict[str, Any]:
+    def _infer_from_json(self, schema: dict[str, Any]) -> dict[str, Any]:
         """Infer schemas and labels from JSON schema."""
         schemas = []
         labels = []
@@ -1096,20 +1099,20 @@ class SchemaTransformer:
     def _transform_schema(
             self,
             parent: str,
-            fields: List[str],
+            fields: list[str],
             child_prefix: str,
             prompt: str = None,
-            examples: List[Tuple[str, str]] = None,
-            label_descriptions: Dict[str, str] = None,
+            examples: list[tuple[str, str]] = None,
+            label_descriptions: dict[str, str] = None,
             example_mode: str = "both"
-    ) -> List[str]:
+    ) -> list[str]:
         """Transform schema into token sequence."""
         prompt_str = parent
         if prompt:
             prompt_str = f"{parent}: {prompt}"
 
         if example_mode in ["descriptions", "both"] and label_descriptions:
-            descs = [(l, d) for l, d in label_descriptions.items() if l in fields]
+            descs = [(label, d) for label, d in label_descriptions.items() if label in fields]
             if self.is_training:
                 random.shuffle(descs)
             for label, desc in descs:
@@ -1132,18 +1135,18 @@ class SchemaTransformer:
 
     def _build_outputs(
             self,
-            processed: Dict,
-            schema: Dict,
-            text_tokens: List[str],
+            processed: dict,
+            schema: dict,
+            text_tokens: list[str],
             len_prefix: int
-    ) -> List[Dict]:
+    ) -> list[dict]:
         """Build output labels for each schema."""
         results = []
 
         for schema_tokens, task_type, struct_label in zip(
                 processed["schemas"],
                 processed["task_types"],
-                processed["structure_labels"]
+                processed["structure_labels"], strict=False
         ):
             if task_type != "classifications":
                 count, spans = struct_label
@@ -1194,7 +1197,7 @@ class SchemaTransformer:
                 if cls_item is None:
                     raise ValueError(f"Missing classification for: {schema_tokens[2]}")
 
-                bool_labels = [1 if l in cls_item["true_label"] else 0 for l in cls_item["labels"]]
+                bool_labels = [1 if label in cls_item["true_label"] else 0 for label in cls_item["labels"]]
                 results.append({
                     "task_type": task_type,
                     "schema_tokens": schema_tokens,
@@ -1205,10 +1208,10 @@ class SchemaTransformer:
 
     def _find_sublist(
             self, 
-            sub: List[str], 
-            lst: List[str], 
+            sub: list[str], 
+            lst: list[str], 
             case_insensitive: bool = False
-    ) -> List[Tuple[int, int]]:
+    ) -> list[tuple[int, int]]:
         """Find all occurrences of sublist in list.
         
         Args:
@@ -1236,7 +1239,7 @@ class SchemaTransformer:
             ]
         return matches or [(-1, -1)]
 
-    def _tokenize_text(self, text: str) -> List[str]:
+    def _tokenize_text(self, text: str) -> list[str]:
         """Tokenize text into words."""
         return [tok for tok, _, _ in self.word_splitter(text, lower=True)]
 
@@ -1246,9 +1249,9 @@ class SchemaTransformer:
 
     def _format_input_with_mapping(
             self,
-            schema_tokens_list: List[List[str]],
-            text_tokens: List[str]
-    ) -> Dict[str, Any]:
+            schema_tokens_list: list[list[str]],
+            text_tokens: list[str]
+    ) -> dict[str, Any]:
         """Format input and create token mappings."""
         # Build combined tokens
         combined = []
@@ -1352,7 +1355,7 @@ class SchemaTransformer:
             token_embeddings: torch.Tensor,
             input_ids: torch.Tensor,
             batch: PreprocessedBatch
-    ) -> Tuple[List[torch.Tensor], List[List[torch.Tensor]]]:
+    ) -> tuple[list[torch.Tensor], list[list[torch.Tensor]]]:
         """
         Extract token and schema embeddings from encoded batch.
 
@@ -1379,7 +1382,7 @@ class SchemaTransformer:
             self,
             token_embeddings: torch.Tensor,
             batch: PreprocessedBatch
-    ) -> Tuple[List[torch.Tensor], List[List[torch.Tensor]]]:
+    ) -> tuple[list[torch.Tensor], list[list[torch.Tensor]]]:
         """Fast path: use precomputed gather indices (first pooling only)."""
         all_token_embs = []
         all_schema_embs = []
@@ -1413,7 +1416,7 @@ class SchemaTransformer:
             token_embeddings: torch.Tensor,
             input_ids: torch.Tensor,
             batch: PreprocessedBatch
-    ) -> Tuple[List[torch.Tensor], List[List[torch.Tensor]]]:
+    ) -> tuple[list[torch.Tensor], list[list[torch.Tensor]]]:
         """Loop-based path for mean/max pooling or missing indices."""
         all_token_embs = []
         all_schema_embs = []
@@ -1458,7 +1461,7 @@ class SchemaTransformer:
 
         return all_token_embs, all_schema_embs
 
-    def _aggregate(self, pieces: List[torch.Tensor]) -> torch.Tensor:
+    def _aggregate(self, pieces: list[torch.Tensor]) -> torch.Tensor:
         """Aggregate subword embeddings."""
         # OPT-10: Short-circuit for single subword tokens (common case)
         if len(pieces) == 1:

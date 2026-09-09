@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import os
 import tempfile
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any
 
 import torch
 import torch.nn as nn
@@ -32,7 +32,48 @@ from gliner2.layers import create_mlp
 from gliner2.models.base import (
     BaseExtractorModel,
     EncodedBatch,
+    QueryLayout,
+    QuerySpec,
     load_extractor_tokenizer,
+)
+from gliner2.models.boundary.constants import MASK_LOGIT
+from gliner2.models.boundary.encoding import BoundaryEncoder
+from gliner2.models.boundary.heads import BoundaryMarginals, BoundaryQueryHead
+from gliner2.models.boundary.losses import (
+    abstention_loss,
+    asymmetric_focal_loss,
+    balanced_multilabel_bce,
+    build_candidate_labels,
+    candidate_pair_loss,
+    count_log_rate_loss,
+    inside_consistency_loss,
+    marginal_pair_consistency_loss,
+    proposal_listwise_loss,
+    reranker_listwise_loss,
+    select_hard_negative_candidates,
+)
+from gliner2.models.boundary.pool import (
+    DocumentCandidatePool,
+    PooledCandidates,
+    SharedPoolScorer,
+)
+from gliner2.models.boundary.proposal import (
+    BoundaryProposals,
+    ProposalSettings,
+    SparseBoundaryProposer,
+)
+from gliner2.models.boundary.relations import (
+    RelationProposalSettings,
+    RelationTypeSpec,
+    SparseRelationScorer,
+    TypedRelationPairGenerator,
+)
+from gliner2.models.boundary.scoring import SparseBoundaryPairScorer, gather_boundary_states
+from gliner2.models.boundary.targets_device import dense_targets_from_pairs
+from gliner2.models.boundary.validation import (
+    safe_relation_indices,
+    validate_candidate_indices,
+    validate_masked_spans,
 )
 from gliner2.models.loading import (
     apply_post_load_options,
@@ -41,46 +82,6 @@ from gliner2.models.loading import (
     reconcile_encoder_embeddings,
     split_load_kwargs,
 )
-from gliner2.models.boundary.encoding import BoundaryEncoder
-from gliner2.models.boundary.constants import MASK_LOGIT
-from gliner2.models.boundary.heads import BoundaryMarginals, BoundaryQueryHead
-from gliner2.models.boundary.losses import (
-    asymmetric_focal_loss,
-    balanced_multilabel_bce,
-    build_candidate_labels,
-    candidate_pair_loss,
-    inside_consistency_loss,
-    proposal_listwise_loss,
-    reranker_listwise_loss,
-    marginal_pair_consistency_loss,
-    abstention_loss,
-    count_log_rate_loss,
-    select_hard_negative_candidates,
-)
-from gliner2.models.boundary.proposal import (
-    BoundaryProposals,
-    ProposalSettings,
-    SparseBoundaryProposer,
-)
-from gliner2.models.boundary.scoring import SparseBoundaryPairScorer, gather_boundary_states
-from gliner2.models.boundary.pool import (
-    DocumentCandidatePool,
-    PooledCandidates,
-    SharedPoolScorer,
-)
-from gliner2.models.boundary.targets_device import dense_targets_from_pairs
-from gliner2.models.boundary.validation import (
-    safe_relation_indices,
-    validate_candidate_indices,
-    validate_masked_spans,
-)
-from gliner2.models.boundary.relations import (
-    RelationProposalSettings,
-    RelationTypeSpec,
-    SparseRelationScorer,
-    TypedRelationPairGenerator,
-)
-from gliner2.models.base import QueryLayout, QuerySpec
 from gliner2.models.outputs import CandidateTensorBatch, ExtractorOutput
 from gliner2.processing.targets import (
     MentionTarget,
@@ -90,7 +91,6 @@ from gliner2.processing.targets import (
     pad_target_graphs,
 )
 from gliner2.utils.device_errors import is_fatal_device_error
-
 
 DEFAULT_LOSS_WEIGHTS = {"start": 1.0, "end": 1.0, "pair": 1.0, "inside": 0.5}
 logger = logging.getLogger(__name__)
@@ -102,11 +102,11 @@ def _finite_loss_term(value: torch.Tensor) -> torch.Tensor:
 
 
 def _pad_states(
-    sequences: List[torch.Tensor],
+    sequences: list[torch.Tensor],
     hidden_size: int,
     device: torch.device,
     dtype: torch.dtype,
-) -> Tuple[torch.Tensor, torch.BoolTensor]:
+) -> tuple[torch.Tensor, torch.BoolTensor]:
     """Pad ``[N_i, H]`` sequences and return their validity mask."""
     batch = len(sequences)
     if batch == 0 or all(sequence.shape[0] == 0 for sequence in sequences):
@@ -153,10 +153,10 @@ class BoundaryHead(nn.Module):
         self,
         hidden_size: int,
         settings: BoundaryHeadSettings,
-        query_dim: Optional[int] = None,
-        loss_weights: Optional[Dict[str, float]] = None,
-        hard_negatives_per_positive: Optional[int] = None,
-        minimum_hard_negatives: Optional[int] = None,
+        query_dim: int | None = None,
+        loss_weights: dict[str, float] | None = None,
+        hard_negatives_per_positive: int | None = None,
+        minimum_hard_negatives: int | None = None,
         build_candidate_states: bool = False,
     ):
         super().__init__()
@@ -278,7 +278,7 @@ class BoundaryHead(nn.Module):
         query_states: torch.Tensor,
         query_mask: torch.BoolTensor,
         indices: torch.LongTensor,
-        valid_mask: Optional[torch.BoolTensor] = None,
+        valid_mask: torch.BoolTensor | None = None,
     ) -> torch.Tensor:
         """Score caller-provided half-open spans for every query.
 
@@ -357,13 +357,13 @@ class BoundaryHead(nn.Module):
         text_mask: torch.BoolTensor,       # [B, L]
         query_states: torch.Tensor,        # [B, Q, Hq]
         query_mask: torch.BoolTensor,      # [B, Q]
-        targets: Optional[PaddedTargetBatch] = None,
+        targets: PaddedTargetBatch | None = None,
         *,
         return_candidates: bool = True,
-        gold_injection_prob: Optional[float] = None,
-        collect_diagnostics: Optional[bool] = None,
+        gold_injection_prob: float | None = None,
+        collect_diagnostics: bool | None = None,
     ) -> ExtractorOutput:
-        b, l, _ = token_states.shape
+        b, seq_len, _ = token_states.shape
         text_lengths = text_mask.sum(dim=1).long()
 
         encoding = self.boundary_encoder(token_states, text_mask)
@@ -388,7 +388,7 @@ class BoundaryHead(nn.Module):
             if gold_injection_prob is None else gold_injection_prob
         )
         inside_prefix = marginals.inside_prefix if self.use_inside_evidence else None
-        pooled: Optional[PooledCandidates] = None
+        pooled: PooledCandidates | None = None
         pooled_candidate_states = None
         comparison_stats = None
         comparison_indices = None
@@ -546,7 +546,7 @@ class BoundaryHead(nn.Module):
                 )
             )
 
-        losses: Optional[Dict[str, torch.Tensor]] = None
+        losses: dict[str, torch.Tensor] | None = None
         total_loss = None
         if targets is not None:
             losses = self._compute_losses(
@@ -680,12 +680,12 @@ class BoundaryHead(nn.Module):
         query_mask: torch.BoolTensor,
         boundary_mask: torch.BoolTensor,
         text_mask: torch.BoolTensor,
-        null_logits: Optional[torch.Tensor],
-        count_log_rates: Optional[torch.Tensor],
+        null_logits: torch.Tensor | None,
+        count_log_rates: torch.Tensor | None,
         *,
-        pooled: Optional[PooledCandidates] = None,
-        pooled_pair_logits: Optional[torch.Tensor] = None,
-    ) -> Dict[str, torch.Tensor]:
+        pooled: PooledCandidates | None = None,
+        pooled_pair_logits: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         boundary_keep = boundary_mask.unsqueeze(1) & query_mask.unsqueeze(-1)  # [B,Q,L+1]
         n_boundary = marginals.start_logits.shape[2]
         start_targets = targets.start_targets
@@ -949,11 +949,11 @@ class BoundaryHead(nn.Module):
 def _group_scored_candidates(
     candidates: CandidateTensorBatch,
     *,
-    threshold: Union[float, torch.Tensor] = 0.5,
-    probabilities: Optional[torch.Tensor] = None,
-    count_log_rates: Optional[torch.Tensor] = None,
+    threshold: float | torch.Tensor = 0.5,
+    probabilities: torch.Tensor | None = None,
+    count_log_rates: torch.Tensor | None = None,
     adaptive_threshold: bool = False,
-) -> List[List[List[Tuple[float, int, int]]]]:
+) -> list[list[list[tuple[float, int, int]]]]:
     """Threshold candidates and optionally add top scores up to a predicted count."""
     b, q, c, _ = candidates.indices.shape
     probs = (
@@ -991,7 +991,7 @@ def _group_scored_candidates(
             eligible & (rank < predicted_count.unsqueeze(-1))
         )
     bi, qi, ci = keep.nonzero(as_tuple=True)
-    out: List[List[List[Tuple[float, int, int]]]] = [
+    out: list[list[list[tuple[float, int, int]]]] = [
         [[] for _ in range(q)] for _ in range(b)
     ]
     if bi.numel() == 0:
@@ -1012,12 +1012,12 @@ def _group_scored_candidates(
     ).tolist()
     starts = [0, *change_points]
     ends = [*change_points, len(rows)]
-    for lo, hi in zip(starts, ends):
+    for lo, hi in zip(starts, ends, strict=False):
         sample, query = int(rows[lo, 0]), int(rows[lo, 1])
         out[sample][query] = [
             (float(score), int(start), int(end))
             for score, start, end in zip(
-                scores[lo:hi], rows[lo:hi, 2], rows[lo:hi, 3]
+                scores[lo:hi], rows[lo:hi, 2], rows[lo:hi, 3], strict=False
             )
         ]
     return out
@@ -1027,7 +1027,7 @@ def decode_candidates(
     candidates: CandidateTensorBatch,
     *,
     threshold: float = 0.5,
-) -> List[List[List[Tuple[int, int]]]]:
+) -> list[list[list[tuple[int, int]]]]:
     """Threshold pair logits into score-ordered per-query half-open spans."""
     grouped = _group_scored_candidates(candidates, threshold=threshold)
     return [
@@ -1044,9 +1044,9 @@ def decode_candidates(
     ]
 
 
-def _extractive_field_names(schema_tokens: List[str]) -> List[str]:
+def _extractive_field_names(schema_tokens: list[str]) -> list[str]:
     """Child field/label names in a schema group (the token after each marker)."""
-    names: List[str] = []
+    names: list[str] = []
     for j in range(len(schema_tokens) - 1):
         if schema_tokens[j] in ("[E]", "[C]", "[R]"):
             names.append(schema_tokens[j + 1])
@@ -1069,12 +1069,12 @@ def _iter_inclusive_spans(value: Any):
         if value != (-1, -1):
             yield value
         return
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         for sub in value:
             yield from _iter_inclusive_spans(sub)
 
 
-def _schema_group_name(schema_tokens: List[str]) -> str:
+def _schema_group_name(schema_tokens: list[str]) -> str:
     """Recover the human-readable task/schema name from its prompt token."""
     if len(schema_tokens) > 2:
         return schema_tokens[2].split(" [DESCRIPTION] ")[0]
@@ -1087,7 +1087,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
     config_class = ExtractorConfig
     architecture = "boundary"
 
-    def task_module_names(self) -> Tuple[str, ...]:
+    def task_module_names(self) -> tuple[str, ...]:
         base = ("classifier", "boundary_head")
         extras = ()
         if getattr(self, "enable_records", False):
@@ -1119,7 +1119,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
         config: ExtractorConfig,
         encoder_config=None,
         tokenizer=None,
-        use_flashdeberta: Optional[bool] = None,
+        use_flashdeberta: bool | None = None,
         word_splitter=None,
     ):
         super().__init__(config)
@@ -1200,7 +1200,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
         self._lora_layers = {}
         self._adapter_config = None
 
-    def quantize(self, method: str = "fp16") -> "BoundaryExtractorModel":
+    def quantize(self, method: str = "fp16") -> BoundaryExtractorModel:
         """Cast the complete boundary model for lower-precision inference.
 
         Args:
@@ -1223,7 +1223,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
         logger.info("Converted boundary model to %s", normalized)
         return self
 
-    def compile(self, dynamic: bool = True) -> "BoundaryExtractorModel":
+    def compile(self, dynamic: bool = True) -> BoundaryExtractorModel:
         """Compile the backbone and tensor-heavy boundary regions in place."""
         if not hasattr(torch, "compile"):
             raise RuntimeError("BoundaryExtractorModel.compile requires torch.compile")
@@ -1254,11 +1254,13 @@ class BoundaryExtractorModel(BaseExtractorModel):
         r: int = 8,
         alpha: float = 16.0,
         dropout: float = 0.0,
-        targets: Optional[List[str]] = None,
+        targets: list[str] | None = None,
         use_dora: bool = False,
-    ) -> "PeftModel":
+    ) -> PeftModel:
         """Apply PEFT LoRA adapters and return the wrapped boundary model."""
-        from peft import LoraConfig as PeftLoraConfig, get_peft_model
+        from peft import LoraConfig as PeftLoraConfig
+        from peft import get_peft_model
+
         from gliner2.training.lora import _cast_lora_dtype, _resolve_targets
 
         base_id = (
@@ -1283,7 +1285,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
     # Encoding
     # =========================================================================
 
-    def _encode_core(self, batch) -> Dict[str, Any]:
+    def _encode_core(self, batch) -> dict[str, Any]:
         """Encode a ``PreprocessedBatch`` into padded states + query enumeration.
 
         Every extractive schema child (``[E]``/``[C]``/``[R]`` marker) becomes one
@@ -1327,10 +1329,10 @@ class BoundaryExtractorModel(BaseExtractorModel):
                 batch.cls_marker_indices, batch.cls_marker_mask
             )
 
-            ext_specs: List[List[Dict[str, Any]]] = []
-            cls_specs: List[List[Dict[str, Any]]] = []
-            rel_specs: List[List[Dict[str, Any]]] = []
-            word_offsets: List[int] = []
+            ext_specs: list[list[dict[str, Any]]] = []
+            cls_specs: list[list[dict[str, Any]]] = []
+            rel_specs: list[list[dict[str, Any]]] = []
+            word_offsets: list[int] = []
             for i in range(len(batch)):
                 layout = batch.query_layouts[i]
                 specs_i = [
@@ -1434,17 +1436,17 @@ class BoundaryExtractorModel(BaseExtractorModel):
             all_token_embs, h, device, token_embeddings.dtype
         )
 
-        ext_specs: List[List[Dict[str, Any]]] = []
-        ext_embs: List[List[torch.Tensor]] = []
-        cls_specs: List[List[Dict[str, Any]]] = []
-        rel_specs: List[List[Dict[str, Any]]] = []
-        word_offsets: List[int] = []
+        ext_specs: list[list[dict[str, Any]]] = []
+        ext_embs: list[list[torch.Tensor]] = []
+        cls_specs: list[list[dict[str, Any]]] = []
+        rel_specs: list[list[dict[str, Any]]] = []
+        word_offsets: list[int] = []
 
         for i in range(n):
-            specs_i: List[Dict[str, Any]] = []
-            embs_i: List[torch.Tensor] = []
-            cls_i: List[Dict[str, Any]] = []
-            rel_i: List[Dict[str, Any]] = []
+            specs_i: list[dict[str, Any]] = []
+            embs_i: list[torch.Tensor] = []
+            cls_i: list[dict[str, Any]] = []
+            rel_i: list[dict[str, Any]] = []
             text_len_i = len(batch.start_mappings[i]) if batch.start_mappings else text_lengths[i]
             word_offsets.append(max(text_lengths[i] - text_len_i, 0))
 
@@ -1524,7 +1526,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
     def encode(self, batch) -> EncodedBatch:
         """Encode a ``PreprocessedBatch`` into a dense ``EncodedBatch``."""
         core = self._encode_core(batch)
-        layouts: List[QueryLayout] = []
+        layouts: list[QueryLayout] = []
         for specs in core["ext_specs"]:
             queries = tuple(
                 QuerySpec(
@@ -1549,18 +1551,18 @@ class BoundaryExtractorModel(BaseExtractorModel):
             query_layouts=tuple(layouts),
         )
 
-    def _targets_from_structure(self, batch, core: Dict[str, Any]) -> Optional[PaddedTargetBatch]:
+    def _targets_from_structure(self, batch, core: dict[str, Any]) -> PaddedTargetBatch | None:
         """Build a :class:`PaddedTargetBatch` from ``structure_labels`` + queries."""
         structure_labels = getattr(batch, "structure_labels", None)
         if not structure_labels:
             return None
-        graphs: List[TargetGraph] = []
-        query_counts: List[int] = []
-        text_lengths: List[int] = []
+        graphs: list[TargetGraph] = []
+        query_counts: list[int] = []
+        text_lengths: list[int] = []
         for i in range(len(batch)):
             specs = core["ext_specs"][i]
             length = int(core["text_lengths"][i])
-            mentions: List[MentionTarget] = []
+            mentions: list[MentionTarget] = []
             if i < len(structure_labels):
                 sample_labels = structure_labels[i]
                 for qid, spec in enumerate(specs):
@@ -1568,9 +1570,9 @@ class BoundaryExtractorModel(BaseExtractorModel):
                     if group_index >= len(sample_labels):
                         continue
                     structure = sample_labels[group_index]
-                    if not structure or (isinstance(structure, (list, tuple)) and structure[0] == 0):
+                    if not structure or (isinstance(structure, list | tuple) and structure[0] == 0):
                         continue
-                    if isinstance(structure, (int, float)):
+                    if isinstance(structure, int | float):
                         continue
                     fidx = spec["field_index"]
                     instances = structure[1] if len(structure) > 1 else []
@@ -1591,7 +1593,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
             build_dense=False,
         )
 
-    def _classification_loss(self, batch, core: Dict[str, Any]) -> torch.Tensor:
+    def _classification_loss(self, batch, core: dict[str, Any]) -> torch.Tensor:
         """Binary cross-entropy over classification choices (shared classifier).
 
         Normalized by the number of supervised labels (so it is a mean, on the
@@ -1614,9 +1616,9 @@ class BoundaryExtractorModel(BaseExtractorModel):
                 if group_index >= len(structure_labels[i]):
                     continue
                 labels_raw = structure_labels[i][group_index]
-                if not labels_raw or (isinstance(labels_raw, (int, float)) and labels_raw == 0):
+                if not labels_raw or (isinstance(labels_raw, int | float) and labels_raw == 0):
                     continue
-                if isinstance(labels_raw, (list, tuple)) and len(labels_raw) >= 2 and isinstance(labels_raw[0], int) and isinstance(labels_raw[1], list):
+                if isinstance(labels_raw, list | tuple) and len(labels_raw) >= 2 and isinstance(labels_raw[0], int) and isinstance(labels_raw[1], list):
                     continue
                 choice_states = (
                     cls["choice_states"]
@@ -1655,7 +1657,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
             ),
         )
 
-    def _relation_loss(self, batch, core, candidates, targets=None) -> Optional[torch.Tensor]:
+    def _relation_loss(self, batch, core, candidates, targets=None) -> torch.Tensor | None:
         """Binary relation-pair loss over sparse, gold-inclusive proposals."""
         if candidates is None:
             return None
@@ -1747,8 +1749,8 @@ class BoundaryExtractorModel(BaseExtractorModel):
         *,
         return_candidates: bool = True,
         return_individual_losses: bool = False,
-        gold_injection_prob: Optional[float] = None,
-        collect_diagnostics: Optional[bool] = None,
+        gold_injection_prob: float | None = None,
+        collect_diagnostics: bool | None = None,
     ) -> ExtractorOutput:
         core = self._encode_core(batch)
         targets = getattr(batch, "targets", None)
@@ -1882,7 +1884,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
                     output.losses["relation_loss"] = relation_loss
         return output
 
-    def _record_loss(self, batch, core, candidates, targets) -> Dict[str, torch.Tensor]:
+    def _record_loss(self, batch, core, candidates, targets) -> dict[str, torch.Tensor]:
         """Aggregate record object + field-assignment losses across the batch."""
         from gliner2.models.boundary.records import (
             compute_dense_batch_loss,
@@ -1998,7 +2000,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
 
     def score_candidates(
         self, batch, *, return_auxiliary_logits: bool = False
-    ) -> Union[CandidateTensorBatch, Tuple[CandidateTensorBatch, Dict[str, torch.Tensor]]]:
+    ) -> CandidateTensorBatch | tuple[CandidateTensorBatch, dict[str, torch.Tensor]]:
         """Score sparse boundary candidates for ``batch``.
 
         By default returns the :class:`CandidateTensorBatch`. When
@@ -2027,7 +2029,7 @@ class BoundaryExtractorModel(BaseExtractorModel):
         self,
         encoded: EncodedBatch,
         indices: torch.LongTensor,
-        valid_mask: Optional[torch.BoolTensor] = None,
+        valid_mask: torch.BoolTensor | None = None,
     ) -> torch.Tensor:
         """Score explicit spans in an already encoded batch.
 

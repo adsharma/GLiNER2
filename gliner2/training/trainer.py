@@ -47,37 +47,39 @@ import random
 import shutil
 import sys
 import time
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass, asdict
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, is_dataclass
+from dataclasses import fields as dataclass_fields
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn as nn
+from peft import PeftModel
+from peft.tuners.lora.layer import LoraLayer as _PeftLoraLayer
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
-import torch.distributed as dist
 from tqdm.auto import tqdm
 
-from gliner2.processor import SchemaTransformer, SamplingConfig
-from gliner2.utils.device_errors import is_fatal_device_error
-from gliner2.utils.sync_probe import count_cuda_syncs
+from gliner2.processor import SchemaTransformer
 
 # Import training data classes
 from gliner2.training.data import (
-    InputExample, TrainingDataset, DataValidationError,
-    DataFormat, detect_data_format, DataLoader_Factory, TrainDataInput
+    DataLoader_Factory,
+    InputExample,
+    TrainDataInput,
+    TrainingDataset,
 )
 from gliner2.training.sampler import (
     DistributedLengthGroupedSampler,
     LengthGroupedSampler,
 )
-
-from peft import PeftModel
-from peft.tuners.lora.layer import LoraLayer as _PeftLoraLayer
+from gliner2.utils.device_errors import is_fatal_device_error
+from gliner2.utils.sync_probe import count_cuda_syncs
 
 logger = logging.getLogger(__name__)
 
@@ -195,8 +197,8 @@ class TrainingConfig:
     warmup_ratio: float = 0.1
     warmup_steps: int = 0
     num_cycles: float = 0.5
-    fp16: Optional[bool] = None
-    bf16: Optional[bool] = None
+    fp16: bool | None = None
+    bf16: bool | None = None
     eval_strategy: str = "steps"
     eval_steps: int = 500
     save_total_limit: int = 3
@@ -206,11 +208,11 @@ class TrainingConfig:
     logging_steps: int = 1
     logging_first_step: bool = True
     report_to_wandb: bool = False
-    wandb_project: Optional[str] = None
-    wandb_entity: Optional[str] = None
-    wandb_run_name: Optional[str] = None
-    wandb_tags: List[str] = field(default_factory=list)
-    wandb_notes: Optional[str] = None
+    wandb_project: str | None = None
+    wandb_entity: str | None = None
+    wandb_run_name: str | None = None
+    wandb_tags: list[str] = field(default_factory=list)
+    wandb_notes: str | None = None
     early_stopping: bool = False
     early_stopping_patience: int = 3
     early_stopping_threshold: float = 0.0
@@ -224,7 +226,7 @@ class TrainingConfig:
     max_train_samples: int = -1
     max_eval_samples: int = -1
     validate_data: bool = True
-    max_len: Optional[int] = None
+    max_len: int | None = None
 
     # Strict training invariants (boundary architecture; harmless for span).
     # When strict_training is True: processor/model exceptions propagate, a
@@ -242,7 +244,7 @@ class TrainingConfig:
     diagnostics_every_n_steps: int = 0
     profile_first_n_steps: int = 0
     # Dump complete CPU-side preprocessed batches before these global steps.
-    debug_global_steps: List[int] = field(default_factory=list)
+    debug_global_steps: list[int] = field(default_factory=list)
     ddp_consensus_check: bool = True
     ddp_find_unused_parameters: bool = False
     ddp_static_graph: bool = True
@@ -266,7 +268,7 @@ class TrainingConfig:
     lora_alpha: float = 32.0
     lora_dropout: float = 0.0
     lora_use_dora: bool = False
-    lora_target_modules: List[str] = field(default_factory=lambda: ["encoder", "span_rep", "classifier", "count_embed", "count_pred"])
+    lora_target_modules: list[str] = field(default_factory=lambda: ["encoder", "span_rep", "classifier", "count_embed", "count_pred"])
     save_adapter_only: bool = True  # Only applies when use_lora=True
 
     def __post_init__(self):
@@ -343,7 +345,7 @@ class TrainingConfig:
             json.dump(asdict(self), f, indent=2)
 
     @classmethod
-    def load(cls, path: str) -> 'TrainingConfig':
+    def load(cls, path: str) -> TrainingConfig:
         with open(path) as f:
             return cls(**json.load(f))
 
@@ -410,7 +412,7 @@ class ExtractorDataset(Dataset):
         self.lengths = self._load_or_compute_lengths(data)
 
     @staticmethod
-    def _record_text(record: Dict[str, Any]) -> str:
+    def _record_text(record: dict[str, Any]) -> str:
         return str(record.get("input", record.get("text", "")))
 
     def _length_fingerprint(self) -> str:
@@ -421,7 +423,7 @@ class ExtractorDataset(Dataset):
             digest.update(text.encode("utf-8"))
         return digest.hexdigest()
 
-    def _load_or_compute_lengths(self, source: TrainDataInput) -> Tuple[int, ...]:
+    def _load_or_compute_lengths(self, source: TrainDataInput) -> tuple[int, ...]:
         """Return cached inexpensive token-count estimates for bucketing.
 
         A single JSONL source gets a ``.lengths.npy`` sidecar plus fingerprint
@@ -431,7 +433,7 @@ class ExtractorDataset(Dataset):
         fingerprint = self._length_fingerprint()
         source_path = (
             Path(source).expanduser()
-            if isinstance(source, (str, Path))
+            if isinstance(source, str | Path)
             else None
         )
         cache_path = (
@@ -470,7 +472,7 @@ class ExtractorDataset(Dataset):
     def __len__(self) -> int:
         return len(self.data)
 
-    def __getitem__(self, idx: int) -> Tuple[str, Dict]:
+    def __getitem__(self, idx: int) -> tuple[str, dict]:
         record = self.data[idx]
         # Handle both formats
         if "input" in record:
@@ -480,22 +482,22 @@ class ExtractorDataset(Dataset):
 
     # Factory methods for explicit creation
     @classmethod
-    def from_jsonl(cls, paths: Union[str, Path, List], **kwargs) -> 'ExtractorDataset':
+    def from_jsonl(cls, paths: str | Path | list, **kwargs) -> ExtractorDataset:
         """Create from JSONL file(s)."""
         return cls(paths, **kwargs)
 
     @classmethod
-    def from_examples(cls, examples: List[InputExample], **kwargs) -> 'ExtractorDataset':
+    def from_examples(cls, examples: list[InputExample], **kwargs) -> ExtractorDataset:
         """Create from list of InputExample."""
         return cls(examples, **kwargs)
 
     @classmethod
-    def from_training_dataset(cls, dataset: TrainingDataset, **kwargs) -> 'ExtractorDataset':
+    def from_training_dataset(cls, dataset: TrainingDataset, **kwargs) -> ExtractorDataset:
         """Create from TrainingDataset."""
         return cls(dataset, **kwargs)
 
     @classmethod
-    def from_dicts(cls, dicts: List[Dict], **kwargs) -> 'ExtractorDataset':
+    def from_dicts(cls, dicts: list[dict], **kwargs) -> ExtractorDataset:
         """Create from list of dicts."""
         return cls(dicts, **kwargs)
 
@@ -510,8 +512,8 @@ class ExtractorCollator:
     def __init__(
             self, processor: SchemaTransformer, is_training: bool = True,
             max_len=None, architecture: str = "span",
-            max_gold_per_query: Optional[int] = 32,
-            build_targets: Optional[bool] = None,
+            max_gold_per_query: int | None = 32,
+            build_targets: bool | None = None,
             on_capacity_exceeded: str = "raise",
             allow_invalid_samples: bool = False,
     ):
@@ -529,7 +531,7 @@ class ExtractorCollator:
         self.on_capacity_exceeded = on_capacity_exceeded
         self.allow_invalid_samples = allow_invalid_samples
 
-    def __call__(self, batch: List[Tuple[str, Dict]]):
+    def __call__(self, batch: list[tuple[str, dict]]):
         """
         Convert batch of (text, schema) tuples to PreprocessedBatch.
 
@@ -583,7 +585,7 @@ class TrainingMetrics:
     samples_seen: int = 0
     throughput: float = 0.0
 
-    def to_dict(self) -> Dict[str, float]:
+    def to_dict(self) -> dict[str, float]:
         return asdict(self)
 
 
@@ -687,7 +689,7 @@ class ExtractorTrainer:
             processor: SchemaTransformer = None,
             train_data: TrainDataInput = None,
             eval_data: TrainDataInput = None,
-            compute_metrics: Optional[Callable] = None,
+            compute_metrics: Callable | None = None,
     ):
         self.model = model
         self.config = config
@@ -992,9 +994,9 @@ class ExtractorTrainer:
                 str(key): cls._diagnostic_json_value(item)
                 for key, item in value.items()
             }
-        if isinstance(value, (list, tuple)):
+        if isinstance(value, list | tuple):
             return [cls._diagnostic_json_value(item) for item in value]
-        if value is None or isinstance(value, (bool, int, float, str)):
+        if value is None or isinstance(value, bool | int | float | str):
             return value
         if hasattr(value, "__dict__"):
             result = {"__type__": type(value).__name__}
@@ -1050,7 +1052,7 @@ class ExtractorTrainer:
         base_model = self.model.module if self.is_distributed and hasattr(self.model, "module") else self.model
         return getattr(base_model, "config", None)
 
-    def _validate_training_setup(self, train_dataset: ExtractorDataset, eval_dataset: Optional[ExtractorDataset]):
+    def _validate_training_setup(self, train_dataset: ExtractorDataset, eval_dataset: ExtractorDataset | None):
         """Validate training setup and raise informative errors for edge cases."""
         # Check if dataset is empty
         if len(train_dataset) == 0:
@@ -1252,7 +1254,7 @@ class ExtractorTrainer:
             logger.warning(message)
 
     @staticmethod
-    def _proposal_metric_ratios(values: Dict[str, Any], prefix: str) -> Dict[str, float]:
+    def _proposal_metric_ratios(values: dict[str, Any], prefix: str) -> dict[str, float]:
         """Convert accumulated proposal diagnostic counts to public ratios."""
         def scalar(name: str) -> float:
             value = values.get(name)
@@ -1265,7 +1267,7 @@ class ExtractorTrainer:
         gold_total = scalar("proposal_gold_total")
         boundary_total = scalar("boundary_total")
         valid_queries = scalar("valid_queries")
-        result: Dict[str, float] = {}
+        result: dict[str, float] = {}
         if gold_total > 0:
             result[f"{prefix}_proposal_oracle_recall"] = (
                 scalar("proposal_gold_hit") / gold_total
@@ -1385,7 +1387,7 @@ class ExtractorTrainer:
 
     @staticmethod
     def recall_gate_exit_code(
-        metrics: Dict[str, float],
+        metrics: dict[str, float],
         *,
         overall_gate: float = 0.97,
         long_gate: float = 0.93,
@@ -1395,14 +1397,14 @@ class ExtractorTrainer:
         long_recall = metrics.get("dry_run_recall_length_9_plus", 1.0)
         return int(overall < overall_gate or long_recall < long_gate)
 
-    def _run_recall_dry_run(self, train_loader) -> Dict[str, float]:
+    def _run_recall_dry_run(self, train_loader) -> dict[str, float]:
         """Measure injection-off proposal recall without updating parameters."""
         model = self.model.module if hasattr(self.model, "module") else self.model
         if getattr(model, "architecture", "span") != "boundary":
             raise ValueError("dry_run_recall_steps requires architecture='boundary'")
         was_training = self.model.training
         self.model.eval()
-        counts: Dict[str, torch.Tensor] = {}
+        counts: dict[str, torch.Tensor] = {}
         with torch.no_grad():
             for step, batch in enumerate(train_loader):
                 if step >= self.config.dry_run_recall_steps:
@@ -1436,11 +1438,11 @@ class ExtractorTrainer:
             )
         )
         metrics["dry_run_candidate_budget"] = float(
-            (
+            
                 model.boundary_head.settings.pool_size
                 if active_pool == "shared"
                 else model.boundary_head.settings.candidate_budget
-            )
+            
         )
         metrics["dry_run_per_query_candidate_budget"] = float(
             model.boundary_head.settings.candidate_budget
@@ -1554,7 +1556,7 @@ class ExtractorTrainer:
             self,
             train_data: TrainDataInput = None,
             eval_data: TrainDataInput = None,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Main training loop.
 
@@ -1918,7 +1920,7 @@ class ExtractorTrainer:
             "eval_metrics_history": self.eval_metrics_history,
         }
 
-    def _evaluate(self, eval_dataset: ExtractorDataset) -> Dict[str, float]:
+    def _evaluate(self, eval_dataset: ExtractorDataset) -> dict[str, float]:
         logger.info("Running evaluation...")
         self.model.eval()
         self.processor.change_mode(is_training=False)
@@ -1945,7 +1947,7 @@ class ExtractorTrainer:
         total_struct_loss = 0.0
         total_count_loss = 0.0
         num_batches = 0
-        proposal_counts: Dict[str, torch.Tensor] = {}
+        proposal_counts: dict[str, torch.Tensor] = {}
 
         use_amp = self.config.fp16 or self.config.bf16
         amp_dtype = torch.bfloat16 if self.config.bf16 else torch.float16
@@ -2022,7 +2024,7 @@ class ExtractorTrainer:
 
         return metrics
 
-    def _check_early_stopping(self, metrics: Dict[str, float], prev_best: Optional[float] = None) -> bool:
+    def _check_early_stopping(self, metrics: dict[str, float], prev_best: float | None = None) -> bool:
         metric_value = metrics.get(self.config.metric_for_best, metrics["eval_loss"])
         compare_against = prev_best if prev_best is not None else self.best_metric
         if self.config.greater_is_better:
@@ -2037,7 +2039,7 @@ class ExtractorTrainer:
 
         return self.patience_counter >= self.config.early_stopping_patience
 
-    def _log_metrics(self, metrics: Union[Dict, TrainingMetrics], prefix: str = ""):
+    def _log_metrics(self, metrics: dict | TrainingMetrics, prefix: str = ""):
         """Log metrics with safe handling of edge cases."""
         if isinstance(metrics, TrainingMetrics):
             metrics = metrics.to_dict()
@@ -2079,7 +2081,7 @@ class ExtractorTrainer:
                 wandb_metrics = {
                     k: v
                     for k, v in metrics.items()
-                    if isinstance(v, (int, float)) and not (math.isnan(v) or math.isinf(v))
+                    if isinstance(v, int | float) and not (math.isnan(v) or math.isinf(v))
                 }
                 if wandb_metrics:
                     wandb.log(wandb_metrics, step=self.global_step)
@@ -2128,7 +2130,7 @@ class ExtractorTrainer:
             if self.config.use_lora and self.lora_layers:
                 first_lora_layer = next(iter(self.lora_layers.values()))
                 if not first_lora_layer.merged:
-                    num_merged = merge_lora_weights(self.model)
+                    merge_lora_weights(self.model)
                     lora_was_merged = True
 
             # Save the model (with merged weights if LoRA was used)
@@ -2245,7 +2247,7 @@ def train_gliner2(
         output_dir: str = "./output",
         eval_data: TrainDataInput = None,
         **config_kwargs,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Convenience function for training GLiNER2.
 
